@@ -8,7 +8,11 @@ import ServiceManagement
     @Published var samples: [Sample] = []
     @Published var wifi: WifiInfo?
     @Published var router: String?
-    @Published var profile: RouterProfile?
+    @Published var routerMAC: String?
+    @Published var identity: RouterIdentity?
+    @Published var model: String?                      // chosen by the owner, saved for each router
+    var profile: RouterProfile? { RouterProfile.chosen(model, mac: routerMAC) }
+    var routerName: String? { profile?.name ?? identity?.name ?? RouterProfile.options(mac: routerMAC).first.map { "\($0.maker) router" } }
     @Published var verdict = Verdict(level: .checking, title: "Checking your connection", detail: "This takes about 10 seconds.")
     @Published var phase = Phase.idle
     @Published var history: [SpeedResult] = []
@@ -30,7 +34,7 @@ import ServiceManagement
     private var lastNotified: [String: Date] = [:]
     private var pendingWarn = 0
     private var lastRead = Date.distantPast
-    private var profileTries = 0
+    private var tries = 0, nextTry = Date.distantPast
     private var cancelled = false
     private var quietUntil = Date.distantPast
     private let live: Bool
@@ -71,10 +75,9 @@ import ServiceManagement
         while !Task.isCancelled {
             if Date().timeIntervalSince(lastRead) >= 2 {
                 lastRead = Date()
-                let (g, w) = await Self.background { (gateway(), readWifi()) }
+                let (g, w) = await Self.background { (currentRouter(), readWifi()) }
                 wifi = w
-                if g != router { router = g; profile = nil; profileTries = 0; samples = [] }
-                if profile == nil, profileTries < 5 || routerMs != nil && profileTries < 10, let g { profileTries += 1; profile = RouterProfile.match(mac: await Self.background { routerMAC(g) }) }
+                meet(g?.ip, g?.mac)
             }
             if let g = router {
                 async let r = Self.background { ping(g) }
@@ -88,6 +91,22 @@ import ServiceManagement
             if phase == .idle && Date() > quietUntil { judge(); watchOutage(); await dailyTest() } else { tracker.skip(at: Date()) }
             try? await Task.sleep(nanoseconds: phase == .idle ? 2_000_000_000 : 300_000_000)
         }
+    }
+
+    /// Notices a new router, even when it uses the same address as the last one, and forgets everything about the old one.
+    func meet(_ ip: String?, _ mac: String?) {
+        let changed = ip != router || (mac != nil && routerMAC != nil && mac != routerMAC)
+        if changed { router = ip; routerMAC = nil; model = nil; identity = nil; samples = []; tries = 0; nextTry = Date() }
+        if let mac, mac != routerMAC { routerMAC = mac; model = (UserDefaults.standard.dictionary(forKey: "models") as? [String: String])?[mac] }
+        guard live, let ip, identity == nil, tries < 4, Date() >= nextTry else { return }
+        tries += 1; nextTry = Date().addingTimeInterval(20)
+        Task { let i = await Self.background { identify(ip) }; if router == ip, routerMAC == mac || mac == nil { identity = i } }
+    }
+    func choose(_ id: String?) {
+        model = id
+        guard live, let mac = routerMAC else { return }
+        var d = (UserDefaults.standard.dictionary(forKey: "models") as? [String: String]) ?? [:]
+        d[mac] = id; UserDefaults.standard.set(d, forKey: "models")
     }
 
     /// Live speed for the menu bar. It only reads counters, so it uses no data.

@@ -18,8 +18,8 @@ cat > "$T/Hop.app/Contents/Info.plist" <<'P'
 <key>CFBundleExecutable</key><string>Hop</string>
 <key>CFBundleIconFile</key><string>Hop</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>2.0</string>
-<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleShortVersionString</key><string>2.1</string>
+<key>CFBundleVersion</key><string>3</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSLocalNetworkUsageDescription</key><string>Hop checks how quickly your router responds.</string>

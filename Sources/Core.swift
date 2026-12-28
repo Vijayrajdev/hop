@@ -116,24 +116,61 @@ func explain(_ s: SpeedResult, plan: Double) -> String {
     return out.joined(separator: " ")
 }
 
-struct RouterProfile {
-    let name: String, facts: [(String, String)], advice: [String]
-    static let syrotech = RouterProfile(
-        name: "Syrotech SY-GPON-1110-WDONT",
-        facts: [("Type", "Fibre router, GPON and EPON"),
-                ("Chip", "Realtek"),
-                ("Wi-Fi", "2.4 GHz only, Wi-Fi 4 (b/g/n)"),
-                ("Top Wi-Fi link", "300 Mbps, 2 antennas"),
-                ("Network ports", "1 gigabit, 1 at 100 Mbps"),
-                ("Phone port", "1"),
-                ("Power", "12 V, 1 A")],
-        advice: ["This model has no 5 GHz Wi-Fi. For faster Wi-Fi, connect a dual-band router to its gigabit port.",
-                 "It advertises WPS pairing. Turn WPS off in the router's WLAN settings if you don't use it."])
-    /// Matches the maker prefix of the router's hardware address; other networks show measured details only.
-    static func match(mac: String?) -> RouterProfile? {
-        guard let m = mac?.lowercased().split(separator: ":"), m.count == 6 else { return nil }
-        return m.prefix(3).joined(separator: ":") == "74:61:d1" ? .syrotech : nil
+/// Detailed specs for a model. Routers don't announce these, so the owner picks the model from the label.
+/// To add yours, add an entry to `all` with the first three parts of its hardware address.
+struct RouterProfile: Identifiable {
+    let id: String, maker: String, prefix: String, facts: [(String, String)], advice: [String]
+    var name: String { "\(maker) \(id)" }
+    private static func syrotech(_ id: String, _ facts: [(String, String)], _ advice: [String] = []) -> RouterProfile {
+        RouterProfile(id: id, maker: "Syrotech", prefix: "74:61:d1", facts: facts, advice: advice) }
+    static let all = [
+        syrotech("SY-GPON-1110-WDONT", [("Type", "Fibre router, GPON and EPON"), ("Chip", "Realtek"), ("Wi-Fi", "2.4 GHz only, Wi-Fi 4 (b/g/n)"), ("Top Wi-Fi link", "300 Mbps, 2 antennas"),
+            ("Network ports", "1 gigabit, 1 at 100 Mbps"), ("Phone port", "1"), ("Power", "12 V, 1 A")],
+            ["This model has no 5 GHz Wi-Fi. For faster Wi-Fi, connect a dual-band router to its gigabit port."]),
+        syrotech("SY-GPON-2000-WADONT", [("Type", "Fibre router"), ("Wi-Fi", "2.4 and 5 GHz, Wi-Fi 5"), ("Network ports", "2 gigabit")]),
+        syrotech("SY-GPON-2010-WADONT", [("Type", "Fibre router"), ("Wi-Fi", "2.4 and 5 GHz"), ("Network ports", "2 gigabit"), ("Phone port", "1")]),
+        syrotech("SY-GPON-4010-AX1500", [("Type", "Fibre router"), ("Wi-Fi", "2.4 and 5 GHz, Wi-Fi 6"), ("Network ports", "4 gigabit"), ("Phone port", "1")]),
+    ]
+    /// Models from the same maker as this router. The maker alone never decides the model.
+    static func options(mac: String?) -> [RouterProfile] { mac.map { m in all.filter { m.hasPrefix($0.prefix + ":") } } ?? [] }
+    static func chosen(_ id: String?, mac: String?) -> RouterProfile? { options(mac: mac).first { $0.id == id } }
+}
+
+/// Lower case with two digits in each part, so the same address always compares equal.
+func tidyMAC(_ m: String?) -> String? {
+    guard let p = m?.lowercased().split(separator: ":"), p.count == 6 else { return nil }
+    return p.map { $0.count == 1 ? "0" + $0 : String($0) }.joined(separator: ":") }
+
+/// What a router says about itself on the network (UPnP).
+struct RouterIdentity: Equatable { var name: String?, wps = false }
+
+/// The address of a router's description, only if it is on the router itself.
+func descriptionURL(_ reply: String, router: String) -> String? {
+    guard let line = reply.components(separatedBy: .newlines).first(where: { $0.lowercased().hasPrefix("location:") }) else { return nil }
+    let u = line.dropFirst(9).trimmingCharacters(in: .whitespaces)
+    guard let c = URLComponents(string: u), c.scheme?.lowercased() == "http", c.host == router, c.user == nil else { return nil }
+    return u }
+
+func parseIdentity(_ xml: Data) -> RouterIdentity {
+    final class Reader: NSObject, XMLParserDelegate {
+        var first: [String: String] = [:], text = "", wps = false
+        func parser(_ p: XMLParser, didStartElement e: String, namespaceURI: String?, qualifiedName: String?, attributes: [String: String]) { text = "" }
+        func parser(_ p: XMLParser, foundCharacters s: String) { if text.count < 200 { text += s } }
+        func parser(_ p: XMLParser, didEndElement e: String, namespaceURI: String?, qualifiedName: String?) {
+            let t = String(text.components(separatedBy: .controlCharacters).joined().trimmingCharacters(in: .whitespaces).prefix(48))
+            if first[e] == nil, !t.isEmpty { first[e] = t }          // the first device is the router itself
+            if e == "serviceType", text.contains("WFAWLANConfig") { wps = true }
+            text = "" }
     }
+    let r = Reader(), p = XMLParser(data: xml); p.delegate = r; p.parse()
+    // Many routers only name their chip or software. That isn't a model, so leave it out.
+    let vagueStart = ["realtek", "rtl8", "rtk", "broadcom", "mediatek", "ralink", "miniupnp", "linux", "openwrt", "wlan access point"]
+    let vagueWhole = ["upnp", "unknown", "default", "generic", "router", "wireless router", "igd", "gateway", "internet gateway device"]
+    func clear(_ s: String?) -> String? { s.flatMap { x in let l = x.lowercased(); return vagueWhole.contains(l) || vagueStart.contains { l.hasPrefix($0) } ? nil : x } }
+    let maker = clear(r.first["manufacturer"]), model = clear(r.first["modelName"]) ?? clear(r.first["friendlyName"])
+    var name = model
+    if let maker, let m = model, !m.lowercased().contains(maker.lowercased().split(separator: " ").first.map(String.init) ?? "") { name = "\(maker) \(m)" } else if model == nil { name = maker }
+    return RouterIdentity(name: name, wps: r.wps)
 }
 
 struct Traffic: Equatable { var down = 0.0, up = 0.0 }   // Mbps in use right now
@@ -142,13 +179,6 @@ struct Traffic: Equatable { var down = 0.0, up = 0.0 }   // Mbps in use right no
 func rate(from a: (UInt64, UInt64), to b: (UInt64, UInt64), seconds: Double) -> Traffic? {
     guard seconds > 0, b.0 >= a.0, b.1 >= a.1 else { return nil }
     return Traffic(down: Double(b.0 - a.0) * 8 / seconds / 1e6, up: Double(b.1 - a.1) * 8 / seconds / 1e6)
-}
-
-/// The last 12 digits of the announced device ID are the router's hardware address.
-func macFromAnnouncement(_ reply: String) -> String? {
-    guard let r = reply.range(of: "uuid:[0-9a-fA-F-]+-[0-9a-fA-F]{12}", options: .regularExpression) else { return nil }
-    let hex = Array(reply[r].suffix(12))
-    return stride(from: 0, to: 12, by: 2).map { String(hex[$0...($0 + 1)]) }.joined(separator: ":")
 }
 
 func mbps(_ v: Double) -> String { v >= 10 ? String(Int(v.rounded())) : String(format: "%.1f", v) }

@@ -36,10 +36,12 @@ func ping(_ host: String, timeoutMs: Int = 1000) -> PingResult {
     }
 }
 
-func gateway() -> String? {
+/// The router in use now. Its hardware address tells two routers apart when both use the same network address.
+func currentRouter() -> (ip: String, mac: String?)? {
     guard let s = SCDynamicStoreCreate(nil, "Hop" as CFString, nil, nil),
-          let d = SCDynamicStoreCopyValue(s, "State:/Network/Global/IPv4" as CFString) as? [String: Any] else { return nil }
-    return d["Router"] as? String
+          let g = SCDynamicStoreCopyValue(s, "State:/Network/Global/IPv4" as CFString) as? [String: Any], let ip = g["Router"] as? String else { return nil }
+    let v = (g["PrimaryService"] as? String).flatMap { SCDynamicStoreCopyValue(s, "State:/Network/Service/\($0)/IPv4" as CFString) as? [String: Any] }
+    return (ip, v?["ARPResolvedIPAddress"] as? String == ip ? tidyMAC(v?["ARPResolvedHardwareAddress"] as? String) : nil)
 }
 
 /// Typical time to look up a website's address, using this Mac's own DNS servers.
@@ -78,8 +80,8 @@ func trafficCounters() -> (name: String, received: UInt64, sent: UInt64)? {
     }
 }
 
-/// macOS hides hardware addresses from apps, so this asks the router to announce itself (UPnP) and reads the address from its reply.
-func routerMAC(_ ip: String) -> String? {
+/// Asks the router to describe itself. Nil when it doesn't answer, because many routers have this turned off.
+func identify(_ ip: String) -> RouterIdentity? {
     let fd = socket(AF_INET, SOCK_DGRAM, 0)
     guard fd >= 0 else { return nil }
     defer { close(fd) }
@@ -87,14 +89,22 @@ func routerMAC(_ ip: String) -> String? {
     addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size); addr.sin_family = sa_family_t(AF_INET); addr.sin_port = UInt16(1900).bigEndian
     guard inet_pton(AF_INET, ip, &addr.sin_addr) == 1 else { return nil }
     let msg = Array("M-SEARCH * HTTP/1.1\r\nHOST: \(ip):1900\r\nMAN: \"ssdp:discover\"\r\nMX: 1\r\nST: upnp:rootdevice\r\n\r\n".utf8)
-    let ok = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-        connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+    let ok = withUnsafePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
     guard ok == 0, send(fd, msg, msg.count, 0) > 0 else { return nil }
-    var p = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-    guard poll(&p, 1, 2500) > 0 else { return nil }
-    var buf = [UInt8](repeating: 0, count: 2048)
-    let n = recv(fd, &buf, buf.count, 0)
-    return n > 0 ? macFromAnnouncement(String(decoding: buf[..<n], as: UTF8.self)) : nil
+    var found: RouterIdentity?, seen = Set<String>(), buf = [UInt8](repeating: 0, count: 2048)
+    let end = Date().addingTimeInterval(2.5)
+    while seen.count < 4 {                       // a router can describe more than one device
+        let left = Int32(end.timeIntervalSinceNow * 1000)
+        var p = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        guard left > 0, poll(&p, 1, left) > 0 else { break }
+        let n = recv(fd, &buf, buf.count, 0)
+        guard n > 0 else { break }
+        guard let u = descriptionURL(String(decoding: buf[..<n], as: UTF8.self), router: ip), seen.insert(u).inserted,
+              let xml = run("/usr/bin/curl", ["-q", "-s", "-f", "-g", "--proto", "=http", "--noproxy", "*", "-m", "3", "--max-filesize", "200000", "--", u]) else { continue }
+        let i = parseIdentity(xml)
+        found = RouterIdentity(name: found?.name ?? i.name, wps: (found?.wps ?? false) || i.wps)
+    }
+    return found
 }
 
 func readWifi() -> WifiInfo? {

@@ -95,7 +95,7 @@ struct OutagePage: View {
     @ViewState private var clear = false
     @ViewState private var copied = false
     @ViewState private var problem: String?
-    var text: String { providerReport(history: m.history, outages: m.outages, plan: plan, router: m.profile?.name) }
+    var text: String { providerReport(history: m.history, outages: m.outages, plan: plan, router: m.routerName) }
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
             PageHead(title: "Outages", detail: "Hop records each drop while it's open, and works out where it happened.") {

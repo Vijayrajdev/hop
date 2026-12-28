@@ -18,10 +18,8 @@ check("permission denied is not a fault", t(s(.blocked, .ms(22))) == "Your conne
 check("median", median([3, 1, 2]) == 2 && median([4, 1, 2, 3]) == 2.5 && median([]) == nil)
 let r = SpeedResult(date: Date(), down: 52, up: 67, idleRouter: 8, idleNet: 22, downRouter: 8, downNet: 212, upRouter: 11, upNet: 25, megabytes: 200)
 check("explains past-router delay", explain(r, plan: 100).contains("only 52%") && explain(r, plan: 100).contains("past your router"))
-check("router match", RouterProfile.match(mac: "74:61:d1:0:0:1") != nil && RouterProfile.match(mac: "aa:61:d1:0:0:1") == nil && RouterProfile.match(mac: nil) == nil)
 var up = r; up.upRouter = 247; up.upNet = 262
 check("upload lag blamed on Wi-Fi", explain(up, plan: 0).contains("crowd your Wi-Fi"))
-check("address from announcement", macFromAnnouncement("USN: uuid:11223344-5566-7788-99aa-7461d1000001::upnp:rootdevice") == "74:61:d1:00:00:01" && macFromAnnouncement("nope") == nil)
 check("live speed", rate(from: (0, 0), to: (2_500_000, 250_000), seconds: 2) == Traffic(down: 10, up: 1))
 check("counter reset", rate(from: (9, 9), to: (1, 1), seconds: 2) == nil)
 check("real ping, loopback", ping("127.0.0.1").value != nil)
@@ -54,4 +52,17 @@ var ev = r; ev.date = h8; check("time of day", byDaypart([ev], cal: cal).map(\.n
 let rep = providerReport(history: [ev], outages: [Outage(start: h8, end: h8.addingTimeInterval(75), cause: Outage.internet), Outage(start: h8, end: h8, cause: Outage.wifi)], plan: 100, router: "R", now: h8.addingTimeInterval(60))
 check("report counts only provider outages", rep.contains("still answering: 1") && rep.contains("1 min 15 sec") && rep.contains("Plan speed: 100"))
 check("signal scale", signalShare(-40) == 1 && signalShare(-95) == 0 && signalWord(-53) == "Excellent")
+let mine = "74:61:d1:00:00:01"
+check("maker alone never picks a model", RouterProfile.options(mac: mine).count > 1 && RouterProfile.chosen(nil, mac: mine) == nil)
+check("chosen model gives specs", RouterProfile.chosen("SY-GPON-1110-WDONT", mac: mine)?.facts.isEmpty == false)
+check("other makers get no specs", RouterProfile.options(mac: "aa:61:d1:00:00:01").isEmpty && RouterProfile.chosen("SY-GPON-1110-WDONT", mac: "aa:61:d1:00:00:01") == nil && RouterProfile.options(mac: nil).isEmpty)
+check("tidy address", tidyMAC("74:61:D1:0:a:1") == "74:61:d1:00:0a:01" && tidyMAC("nope") == nil)
+func xml(_ a: String, _ b: String, _ c: String = "x") -> Data { Data("<?xml version=\"1.0\"?><root xmlns=\"u\"><device><friendlyName>F</friendlyName><manufacturer>\(a)</manufacturer><modelName>\(b)</modelName><serviceList><service><serviceType>\(c)</serviceType></service></serviceList><deviceList><device><modelName>Inner</modelName></device></deviceList></device></root>".utf8) }
+check("reads another brand", parseIdentity(xml("TP-Link", "Archer AX55")).name == "TP-Link Archer AX55")
+check("doesn't repeat the brand", parseIdentity(xml("NETGEAR, Inc.", "NETGEAR R7000")).name == "NETGEAR R7000" || parseIdentity(xml("ASUS", "ASUS RT-AX58U")).name == "ASUS RT-AX58U")
+check("chip names aren't models", parseIdentity(Data("<root><device><friendlyName>RTK_GW</friendlyName><manufacturer>Realtek Semiconductor Corp.</manufacturer><modelName>RTL8xxx</modelName></device></root>".utf8)).name == nil)
+check("finds WPS", parseIdentity(xml("A", "B", "urn:schemas-wifialliance-org:service:WFAWLANConfig:1")).wps && !parseIdentity(xml("A", "B")).wps)
+check("bad description is harmless", parseIdentity(Data("not xml <".utf8)) == RouterIdentity())
+check("only reads from the router", descriptionURL("HTTP/1.1 200 OK\r\nLocation: http://192.168.1.1:52881/a.xml\r\n", router: "192.168.1.1") != nil
+    && descriptionURL("LOCATION: http://evil.example/a.xml\r\n", router: "192.168.1.1") == nil && descriptionURL("Location: file:///etc/hosts\r\n", router: "192.168.1.1") == nil && descriptionURL("Location: http://192.168.1.1@evil.example/\r\n", router: "192.168.1.1") == nil)
 exit(fails == 0 ? 0 : 1)

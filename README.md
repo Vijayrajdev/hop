@@ -63,7 +63,8 @@ To keep Hop, move `Hop.app` to your Applications folder. It has been tested on A
 
 - **Data:** a speed test uses about 190 MB on a 50 Mbps line, and the ultimate test about 300 MB. Faster lines use more. Hop shows an estimate first.
 - **Outages and data use** are recorded only while Hop is open.
-- **Router specs** are built in for the Syrotech SY-GPON-1110-WDONT. Hop recognises the maker, not the exact model, so check your router's label. To add yours, edit `RouterProfile` in `Sources/Core.swift`.
+- **Any router works.** Speed, lag, signal, tests and outages don't depend on the brand. Hop shows the router's own name when the router announces one.
+- **Detailed specs** such as ports are built in for a few Syrotech models. Choose yours from the label. To add another model, add it to `RouterProfile` in `Sources/Core.swift` and open a pull request.
 
 ## Privacy
 

@@ -233,12 +233,18 @@ struct StopPanel: View {
     }
     @ViewBuilder var router: some View {
         if m.routerBlocked { Note("Your router isn't answering Hop. Allow Hop in System Settings, under Privacy & Security, Local Network.") }
-        if let p = m.profile {
-            Text(p.name).font(.system(size: 15, weight: .bold))
-            VStack(spacing: 0) { Row(k: "Lag", v: msText(m.routerMs)); ForEach(p.facts, id: \.0) { Row(k: $0.0, v: $0.1) }; if let r = m.router { Row(k: "Settings page", v: r) } }
-            ForEach(p.advice, id: \.self) { Note($0) }
-            Note("Recognised by its maker. Check the model on your router's label.")
-        } else if let r = m.router { VStack(spacing: 0) { Row(k: "Lag", v: msText(m.routerMs)); Row(k: "Address", v: r) }; Note("Hop doesn't have specs for this router.") }
+        let options = RouterProfile.options(mac: m.routerMAC)
+        if let r = m.router {
+            Text(m.routerName ?? "Your router").font(.system(size: 15, weight: .bold)).fixedSize(horizontal: false, vertical: true)
+            if !options.isEmpty {
+                HStack { Text("Model on its label").font(.system(size: 13)).foregroundStyle(Color.soft); Spacer()
+                    Picker("Model on its label", selection: Binding(get: { m.model }, set: { m.choose($0) })) { Text("Not chosen").tag(String?.none); ForEach(options) { Text($0.id).tag(String?.some($0.id)) } }.labelsHidden().fixedSize() }
+            }
+            VStack(spacing: 0) { Row(k: "Lag", v: msText(m.routerMs)); ForEach(m.profile?.facts ?? [], id: \.0) { Row(k: $0.0, v: $0.1) }; Row(k: "Settings page", v: r) }
+            ForEach(m.profile?.advice ?? [], id: \.self) { Note($0) }
+            if m.identity?.wps == true { Note("It advertises WPS pairing. Turn WPS off in the router's Wi-Fi settings if you don't use it.") }
+            if m.profile == nil { Note(options.isEmpty ? "Hop has no detailed specs for this router. Everything else works as normal." : "Choose your model to see its specs. If it isn't listed, leave this as it is.") }
+        } else { Note("Not connected to a router.") }
     }
     @ViewBuilder var internet: some View {
         let g = m.monthGB, t = m.traffic ?? Traffic()
