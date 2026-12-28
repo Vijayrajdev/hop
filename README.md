@@ -24,7 +24,7 @@ When your internet feels slow, is it your Wi-Fi or your provider? Hop measures t
 - **Signal finder:** walk around with your Mac and compare rooms.
 - **Menu bar:** live download and upload speed, with a 3D graph when you click it.
 - **Desktop panel:** the same live numbers on your desktop, under your windows.
-- **Settings:** daily tests, notifications, a weekly summary, a data limit, your plan's speed and opening at login.
+- **Settings:** daily tests, notifications, a weekly summary, a data limit, your plan's speed, and whether Hop keeps running or opens at login.
 
 <p align="center">
   <img src="docs/history.png" alt="The History page with a speed trend and test list" width="600">
@@ -68,6 +68,7 @@ To update later, quit Hop, run `git pull`, then repeat step 3. Hop has been test
 ## Good to know
 
 - **Data:** a speed test uses about 190 MB on a 50 Mbps line, and the ultimate test about 300 MB. Faster lines use more. Hop shows an estimate first.
+- **Hop quits when you close its window.** To keep it in the menu bar, turn on Keep running in the background in Settings.
 - **Outages and data use** are recorded only while Hop is open. Data use covers this Mac, not the whole home.
 - **Device scans** can miss sleeping devices, and some networks hide devices from each other. Scan only networks you own or may check.
 - **Any router works.** Speed, lag, signal, tests and outages don't depend on the brand. Hop shows the router's own name when the router announces one.

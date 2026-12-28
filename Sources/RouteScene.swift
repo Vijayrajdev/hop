@@ -155,28 +155,30 @@ final class RouteScene: NSObject, SCNSceneRendererDelegate {
                 scene.rootNode.addChildNode(ball); packets[lane].append(ball) } }
         place()
     }
+    private lazy var orbit = globe.parent?.childNode(withName: "orbit", recursively: true)
     static func visibleCount(_ mbps: Double) -> Int { min(12, 1 + Int((mbps / 5).rounded(.up))) }
     private func place() {
         lock.lock(); let t = target; lock.unlock()
         for lane in 0..<2 {
             let count = Self.visibleCount(lane == 0 ? t.down : t.up)
             for (i, node) in packets[lane].enumerated() {
+                let hide = order[i] >= count; if node.isHidden != hide { node.isHidden = hide }
+                if hide { continue }
                 var u = (travel[lane] + Double(i) / Double(order.count)).truncatingRemainder(dividingBy: 1)
                 if lane == 0 { u = 1 - u }                       // downloads travel towards the Mac
                 let leg = u < 0.5 ? 0 : 1, f = min(1, max(0, u * 2 - Double(leg)))
                 node.position = point(leg, lane, f)
-                let k = min(1, sin(.pi * f) * 4); node.scale = SCNVector3(k, k, k)
-                node.isHidden = order[i] >= count } }
+                let k = min(1, sin(.pi * f) * 4); node.scale = SCNVector3(k, k, k) } }
     }
     func renderer(_ r: SCNSceneRenderer, updateAtTime time: TimeInterval) {
         let dt = min(0.1, lastTime == 0 ? 0 : time - lastTime); lastTime = time
         lock.lock(); let t = target, s = still; lock.unlock()
-        guard !s else { place(); return }
+        guard !s, !frozen else { return }                // moving nothing lets SceneKit stop drawing
         for (lane, v) in [t.down, t.up].enumerated() {
             let want = 0.07 + 0.33 * min(1, log10(1 + v) / 2)
             pace[lane] += (want - pace[lane]) * min(1, dt * 3); travel[lane] = (travel[lane] + pace[lane] * dt).truncatingRemainder(dividingBy: 1) }
         globe.eulerAngles.y += CGFloat(dt * 0.25)
-        globe.parent?.childNode(withName: "orbit", recursively: true)?.eulerAngles.y += CGFloat(dt * 0.9)
+        orbit?.eulerAngles.y += CGFloat(dt * 0.9)
         place()
     }
 
@@ -191,6 +193,8 @@ final class RouteScene: NSObject, SCNSceneRendererDelegate {
         p.materials = [m]; n.geometry = p; n.renderingOrder = 50; n.castsShadow = false; n.categoryBitMask = 2
     }
 
+    /// Holds the picture still while Hop isn't the app in use. Numbers still change.
+    var frozen = false { didSet { scene.isPaused = frozen; if frozen { pulse.removeAllActions(); pulse.opacity = 0 }; lastTime = 0 } }
     func update(_ s: RouteState) {
         lock.lock(); target = s.traffic; still = s.still; lock.unlock()
         let old = shown; shown = s
@@ -203,7 +207,8 @@ final class RouteScene: NSObject, SCNSceneRendererDelegate {
                 for m in lanes[leg] { m.diffuse.contents = ns(slow ? 0xED1F7E : 0x3C7FE5); m.emission.contents = m.diffuse.contents } } }
         if old?.recent != s.recent { screen.diffuse.contents = screenImage(s) }
         if old?.selected != s.selected { style(animated: old != nil && !s.still) }
-        if !s.still, old?.recent != s.recent, s.routerMs != nil {      // a ring spreads from the router with each reading
+        if s.still || frozen { place() }
+        if !s.still, !frozen, old?.recent != s.recent, s.routerMs != nil {      // a ring spreads from the router with each reading
             pulse.removeAllActions(); pulse.scale = SCNVector3(1, 1, 1); pulse.opacity = 0.9
             pulse.runAction(.group([.scale(to: 1.7, duration: 1.4), .fadeOut(duration: 1.4)])) }
     }
@@ -229,16 +234,25 @@ final class RouteScene: NSObject, SCNSceneRendererDelegate {
 
 final class StageView: SCNView {
     var route: RouteScene!, onSelect: ((Stop) -> Void)?, still = false
+    static let calm = 15, smooth = 30                 // frames a second: smooth only while the pointer is on the scene
     private var yaw = 0.0, pitch = 0.0, lean = CGPoint.zero, moved = false
     override var mouseDownCanMoveWindow: Bool { false }
     override func scrollWheel(with e: NSEvent) { nextResponder?.scrollWheel(with: e) }
     override func updateTrackingAreas() { trackingAreas.forEach(removeTrackingArea)
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)); super.updateTrackingAreas() }
     override func viewDidMoveToWindow() { super.viewDidMoveToWindow()
-        NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
-        if let w = window { NotificationCenter.default.addObserver(self, selector: #selector(visibility), name: NSWindow.didChangeOcclusionStateNotification, object: w) } }
-    /// Stops drawing when the window is hidden, so the 3D scene costs nothing in the background.
-    @objc private func visibility() { let on = window?.occlusionState.contains(.visible) ?? false; isPlaying = on; rendersContinuously = on }
+        let c = NotificationCenter.default; c.removeObserver(self)
+        if let w = window { c.addObserver(self, selector: #selector(visibility), name: NSWindow.didChangeOcclusionStateNotification, object: w) }
+        for n in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] { c.addObserver(self, selector: #selector(visibility), name: n, object: nil) }
+        if let clip = enclosingScrollView?.contentView { clip.postsBoundsChangedNotifications = true; c.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: clip) }
+        visibility() }
+    private var seen = true
+    @objc private func scrolled() { let v = visibleRect.height > 60; if v != seen { seen = v; visibility() } }
+    /// Moves only while Hop is the app in use and its window can be seen. Otherwise the 3D scene costs almost nothing.
+    @objc private func visibility() {
+        let on = NSApp.isActive && window?.occlusionState.contains(.visible) == true && !still && seen
+        route.frozen = !on; isPlaying = on; rendersContinuously = on }
+    func setStill(_ s: Bool) { if s != still { still = s; visibility() } }
 
     private func stop(at e: NSEvent) -> Stop? {
         for h in hitTest(convert(e.locationInWindow, from: nil), options: [.searchMode: SCNHitTestSearchMode.all.rawValue]) {
@@ -248,11 +262,14 @@ final class StageView: SCNView {
     private func aim(_ time: Double) {
         SCNTransaction.begin(); SCNTransaction.animationDuration = still ? 0 : time; SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeOut)
         route.rig.eulerAngles = SCNVector3(-pitch - Double(lean.y) * 0.05, -yaw - Double(lean.x) * 0.12, 0); SCNTransaction.commit() }
+    private var lastLook = 0.0
     override func mouseMoved(with e: NSEvent) {
+        guard e.timestamp - lastLook > 0.1 else { return }; lastLook = e.timestamp      // finding what is under the pointer is slow
         let p = convert(e.locationInWindow, from: nil), s = stop(at: e)
         route.hover(s); (s == nil ? NSCursor.openHand : NSCursor.pointingHand).set()
         if !still { lean = CGPoint(x: p.x / max(1, bounds.width) * 2 - 1, y: p.y / max(1, bounds.height) * 2 - 1); aim(0.35) } }
-    override func mouseExited(with e: NSEvent) { route.hover(nil); NSCursor.arrow.set(); lean = .zero; aim(0.6) }
+    override func mouseEntered(with e: NSEvent) { preferredFramesPerSecond = Self.smooth }
+    override func mouseExited(with e: NSEvent) { preferredFramesPerSecond = Self.calm; route.hover(nil); NSCursor.arrow.set(); lean = .zero; aim(0.6) }
     override func mouseDown(with e: NSEvent) { moved = false; if e.clickCount == 2, stop(at: e) == nil { yaw = 0; pitch = 0; aim(0.6) } }
     override func mouseDragged(with e: NSEvent) { moved = moved || abs(e.deltaX) + abs(e.deltaY) > 1; NSCursor.closedHand.set()
         yaw = min(1.1, max(-1.1, yaw + Double(e.deltaX) * 0.006)); pitch = min(0.6, max(-0.2, pitch + Double(e.deltaY) * 0.005)); aim(0.08) }
@@ -265,7 +282,7 @@ struct RouteView: NSViewRepresentable {
     func makeCoordinator() -> RouteScene { RouteScene() }
     func makeNSView(context: Context) -> StageView {
         let v = StageView(); v.route = context.coordinator; v.scene = v.route.scene; v.pointOfView = v.route.camera; v.delegate = v.route
-        v.antialiasingMode = .multisampling4X; v.preferredFramesPerSecond = 30; v.isPlaying = true; v.rendersContinuously = true; v.backgroundColor = ns(0x01183B)
+        v.antialiasingMode = .multisampling4X; v.preferredFramesPerSecond = StageView.calm; v.backgroundColor = ns(0x01183B)
         return v }
-    func updateNSView(_ v: StageView, context: Context) { v.onSelect = select; v.still = state.still; v.route.update(state) }
+    func updateNSView(_ v: StageView, context: Context) { v.onSelect = select; v.setStill(state.still); v.route.update(state) }
 }

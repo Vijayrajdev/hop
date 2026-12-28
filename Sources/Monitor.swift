@@ -24,7 +24,8 @@ import ServiceManagement
     @Published var steps: [Phase] = []
     @Published var outages: [Outage] = []
     @Published var spots: [Spot] = []
-    @Published var dataUse: [String: [Double]] = [:]   // "2026-12-28": [bytes down, bytes up]
+    private(set) var dataUse: [String: [Double]] = [:]   // "2026-12-28": [bytes down, bytes up]. Changes show with the next live speed.
+    @Published var onscreen = true { didSet { if onscreen && !oldValue { lastRead = .distantPast } } }   // the main window is open
     @Published var loginNote: String?
     @Published var call: CallCheck?
     @Published var calling = false                     // the current test is a call check
@@ -73,6 +74,8 @@ import ServiceManagement
         for i in outages.indices where outages[i].end == nil { outages[i].end = outages[i].start }   // Hop quit during it, so the length is unknown
         // Without this, macOS slows Hop down when its window is closed, and outages would be missed. The Mac can still sleep.
         awake = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Watching the connection")
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.current?.terminate(); if let s = self { s.save(s.dataUse, "data.json") } } }
         Task { await loop() }
         Task { await trafficLoop() }
     }
@@ -82,25 +85,30 @@ import ServiceManagement
     var netMs: Double? { median(recent.compactMap(\.net.value)) }
     var routerBlocked: Bool { recent.count >= 5 && routerMs == nil && netMs != nil }
 
+    /// Hop stays open without its window only when the owner asked for that in Settings.
+    func windowChanged(_ open: Bool) {
+        if open != onscreen { onscreen = open }
+        if !open, !UserDefaults.standard.bool(forKey: "background") { NSApp.terminate(nil) } }
+
     private func loop() async {
         while !Task.isCancelled {
-            if Date().timeIntervalSince(lastRead) >= 2 {
+            let g = await Self.background { currentRouter() }
+            meet(g?.ip, g?.mac)
+            if Date().timeIntervalSince(lastRead) >= (onscreen ? 2 : 15) {
                 lastRead = Date()
-                let (g, w) = await Self.background { (currentRouter(), readWifi()) }
-                wifi = w
-                meet(g?.ip, g?.mac)
+                let w = await Self.background { readWifi() }
+                if w != wifi { wifi = w }
             }
             if let g = router {
                 async let r = Self.background { ping(g) }
                 async let n = Self.background { ping("1.1.1.1") }
                 let s = Sample(time: Date(), router: await r, net: await n)
                 // Skip readings taken while a finished test was still draining.
-                if s.time > quietUntil { samples.append(s) }
-                samples.removeAll { $0.time < Date().addingTimeInterval(-180) }
+                if s.time > quietUntil { samples = samples.filter { $0.time > Date().addingTimeInterval(-180) } + [s] }
                 if phase != .idle { phaseSamples.append(s) }
             }
             if phase == .idle && Date() > quietUntil { judge(); watchOutage(); weekly(); watchDevices(); await dailyTest() } else { tracker.skip(at: Date()) }
-            try? await Task.sleep(nanoseconds: phase == .idle ? 2_000_000_000 : 300_000_000)
+            try? await Task.sleep(nanoseconds: phase != .idle ? 300_000_000 : onscreen ? 2_000_000_000 : 4_000_000_000)
         }
     }
 
@@ -223,7 +231,7 @@ import ServiceManagement
 
     var opensAtLogin: Bool { SMAppService.mainApp.status == .enabled }
     func setOpenAtLogin(_ on: Bool) {
-        do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }; loginNote = nil }
+        do { if on { try SMAppService.mainApp.register(); UserDefaults.standard.set(true, forKey: "background") } else { try SMAppService.mainApp.unregister() }; loginNote = nil }
         catch { loginNote = "macOS didn't allow this. Move Hop to Applications, then try again." }
         objectWillChange.send() }
 

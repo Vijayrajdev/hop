@@ -1,7 +1,13 @@
 import SwiftUI
 
 /// The menu bar item: a small live graph beside stacked download and upload speeds. It adapts to light and dark menu bars.
-func menuImage(log: [Traffic], now: Traffic?, warn: Bool) -> NSImage {
+@MainActor func menuImage(log: [Traffic], now: Traffic?, warn: Bool) -> NSImage {
+    let key = "\(warn) \(now.map { "\(mbps($0.down)) \(mbps($0.up))" } ?? "") \(warn ? "" : log.suffix(7).map { String(Int(max($0.down, $0.up) * 5)) }.joined(separator: ","))"
+    if let l = lastMenuImage, l.key == key { return l.image }          // nothing to redraw
+    let image = drawMenuImage(log: log, now: now, warn: warn); lastMenuImage = (key, image); return image
+}
+@MainActor private var lastMenuImage: (key: String, image: NSImage)?
+private func drawMenuImage(log: [Traffic], now: Traffic?, warn: Bool) -> NSImage {
     let f = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .semibold), w: CGFloat = 92
     let img = NSImage(size: NSSize(width: w, height: 20), flipped: false) { _ in
         NSColor.black.setFill(); NSColor.black.setStroke()

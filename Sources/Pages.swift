@@ -103,7 +103,7 @@ struct OutagePage: View {
                 Button("Clear") { clear = true }.buttonStyle(.quiet).disabled(m.outages.isEmpty)
                     .confirmationDialog("Delete the outage log?", isPresented: $clear) { Button("Delete log", role: .destructive) { m.clearOutages() }; Button("Cancel", role: .cancel) {} } message: { Text("This can't be undone.") }
             }
-            if m.outages.isEmpty { Note("No outages so far. Keep Hop open, or let it open at login in Settings, so it doesn't miss any.") } else {
+            if m.outages.isEmpty { Note("No outages so far. To catch every one, turn on Keep running in the background in Settings.") } else {
                 LazyVStack(spacing: 0) { ForEach(m.outages) { o in
                     HStack(spacing: 12) {
                         Image(systemName: o.cause == Outage.internet ? "globe" : o.cause == Outage.router ? "wifi.router.fill" : "wifi.slash").frame(width: 24).foregroundStyle(o.end == nil ? Color.pink : .white)
@@ -226,6 +226,7 @@ struct SettingsPanel: View {
     @AppStorage("weekly") var weekly = false
     @AppStorage("limit") var limit = 0.0
     @AppStorage("widget") var widget = false
+    @AppStorage("background") var background = false
     @AppStorage("daily") var daily = false
     @AppStorage("dailyHour") var hour = 20
     var body: some View {
@@ -242,6 +243,8 @@ struct SettingsPanel: View {
             toggle("Run a speed test every day", $daily)
             if daily { HStack { Text("Time"); Spacer(); Picker("Time", selection: $hour) { ForEach(0..<24) { h in Text(Calendar.current.date(from: DateComponents(hour: h))!.formatted(date: .omitted, time: .shortened)).tag(h) } }.labelsHidden().fixedSize() }
                 Note("Uses roughly \(expectedMB(ultimate: false, last: m.history.first)) MB a day. Hop must be open during that hour.") }
+            toggle("Keep running in the background", $background)
+            Note(background ? "Hop stays in the menu bar after you close its window. Quit it from there." : "Hop quits when you close its window. Turn this on to catch outages and get alerts all day.")
             toggle("Open Hop at login", Binding(get: { m.opensAtLogin }, set: { m.setOpenAtLogin($0) }))
             if let n = m.loginNote { Note(n) }
         }.font(.system(size: 13)).padding(20).frame(width: 330).tint(.blue)

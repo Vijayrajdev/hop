@@ -55,7 +55,8 @@ struct ContentView: View {
     @AppStorage("page") private var page = Page.live
     @ViewState private var settings = false
     var body: some View {
-        ScrollView { content.frame(maxWidth: 1080).frame(maxWidth: .infinity) }
+        ScrollView { if m.onscreen { content.frame(maxWidth: 1080).frame(maxWidth: .infinity) } }   // a closed window has nothing to redraw
+            .background(WindowWatch { m.windowChanged($0) })
             .safeAreaInset(edge: .top, spacing: 0) {              // floats, so the page scrolls behind the glass
                 GlassGroup {
                     HStack(spacing: 10) {
@@ -93,7 +94,7 @@ struct LivePage: View {
                 SpeedPanel(m: m).frame(maxWidth: .infinity, alignment: .leading)
                 StopPanel(m: m, stop: $stop).frame(maxWidth: .infinity, alignment: .leading)
             }.padding(.horizontal, 32)
-            LagChart(m: m).padding(.horizontal, 32)
+            LagChart(samples: m.samples).equatable().padding(.horizontal, 32)
         }.padding(.top, 14).padding(.bottom, 32)
     }
     var header: some View {
@@ -253,17 +254,36 @@ struct StopPanel: View {
     }
 }
 
-struct LagChart: View {
-    @ObservedObject var m: Monitor
+/// Reports when the window opens and closes.
+struct WindowWatch: NSViewRepresentable {
+    let change: (Bool) -> Void
+    final class V: NSView {
+        var change: (Bool) -> Void = { _ in }
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); let c = NotificationCenter.default; c.removeObserver(self)
+            guard let w = window else { return }
+            c.addObserver(self, selector: #selector(closed), name: NSWindow.willCloseNotification, object: w)
+            for n in [NSWindow.didBecomeKeyNotification, NSWindow.didChangeOcclusionStateNotification] { c.addObserver(self, selector: #selector(shown), name: n, object: w) }
+            shown() }
+        @objc func closed() { report(false) }
+        @objc func shown() { if window?.isVisible == true { report(true) } }
+        private func report(_ on: Bool) { DispatchQueue.main.async { self.change(on) } }
+    }
+    func makeNSView(context: Context) -> V { let v = V(); v.change = change; return v }
+    func updateNSView(_ v: V, context: Context) {}
+}
+
+struct LagChart: View, Equatable {
+    let samples: [Sample]
+    nonisolated static func == (a: LagChart, b: LagChart) -> Bool { a.samples.count == b.samples.count && a.samples.last?.id == b.samples.last?.id && a.samples.first?.id == b.samples.first?.id }
     @ViewState private var at: Date?
-    var picked: Sample? { at.flatMap { a in m.samples.min { abs($0.time.timeIntervalSince(a)) < abs($1.time.timeIntervalSince(a)) } } }
+    var picked: Sample? { at.flatMap { a in samples.min { abs($0.time.timeIntervalSince(a)) < abs($1.time.timeIntervalSince(a)) } } }
     func word(_ p: PingResult) -> String { p.value.map { "\(Int($0.rounded())) ms" } ?? "no reply" }
     var body: some View {
-        let top = max(100, (m.samples.flatMap { [$0.router.value, $0.net.value] }.compactMap { $0 }.max() ?? 0) * 1.1)
+        let top = max(100, (samples.flatMap { [$0.router.value, $0.net.value] }.compactMap { $0 }.max() ?? 0) * 1.1)
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 18) { Text("Lag, last 3 minutes").font(wide(16)); Spacer(); Key(c: .white, t: "Router"); Key(c: .blue, t: "Internet"); Key(c: .pink, t: "No reply", dot: true) }
             Chart {
-                ForEach(m.samples) { s in
+                ForEach(samples) { s in
                     if let v = s.net.value {
                         AreaMark(x: .value("Time", s.time), yStart: .value("Zero", 0), yEnd: .value("ms", v), series: .value("Hop", "Fill")).foregroundStyle(LinearGradient(colors: [Color.blue.opacity(0.4), .clear], startPoint: .top, endPoint: .bottom))
                         LineMark(x: .value("Time", s.time), y: .value("ms", v), series: .value("Hop", "Internet")).foregroundStyle(Color.blue).lineStyle(.init(lineWidth: 2.5)) }
