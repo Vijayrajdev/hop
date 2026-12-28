@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 420" role="img" aria-label="Hop. See where your internet slows down.">
+<defs><radialGradient id="g" cx="72%" cy="60%" r="60%"><stop offset="0" stop-color="#0B357C"/><stop offset="1" stop-color="#01183B"/></radialGradient></defs>
+<rect width="1200" height="420" rx="28" fill="url(#g)"/>
+<g font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" fill="#fff">
+<text x="72" y="212" font-size="136" font-weight="900" letter-spacing="-3">Hop</text>
+<text x="78" y="266" font-size="29" font-weight="600">See where your internet slows down.</text>
+<text x="78" y="306" font-size="21" fill="#A9C8FA">A Wi-Fi and internet monitor for Mac</text>
+<g font-size="19" font-weight="700" text-anchor="middle"><text x="620" y="376">Mac</text><text x="840" y="376">Router</text><text x="1080" y="376">Internet</text></g></g>
+<g fill="#0A2C66" stroke="#3C7FE5" stroke-width="4"><ellipse cx="620" cy="318" rx="66" ry="20"/><ellipse cx="840" cy="318" rx="66" ry="20"/><ellipse cx="1080" cy="318" rx="66" ry="20" stroke="#ED1F7E"/></g>
+<g fill="none" stroke="#3C7FE5" stroke-width="12" stroke-linecap="round"><path d="M620 300 Q730.0 110 840 300"/><path d="M840 300 Q960.0 40 1080 300"/></g>
+<circle cx="620" cy="300" r="18" fill="#fff"/><circle cx="840" cy="300" r="18" fill="#fff"/><circle cx="1080" cy="300" r="25" fill="#ED1F7E"/><circle r="7" fill="#fff"><animateMotion dur="2.4s" begin="0s" repeatCount="indefinite" path="M620 300 Q730.0 110 840 300" keyPoints="1;0" keyTimes="0;1" calcMode="linear"/></circle><circle r="7" fill="#fff"><animateMotion dur="2.4s" begin="-0.8s" repeatCount="indefinite" path="M620 300 Q730.0 110 840 300" keyPoints="1;0" keyTimes="0;1" calcMode="linear"/></circle><circle r="7" fill="#fff"><animateMotion dur="2.4s" begin="-1.6s" repeatCount="indefinite" path="M620 300 Q730.0 110 840 300" keyPoints="1;0" keyTimes="0;1" calcMode="linear"/></circle><circle r="7" fill="#fff"><animateMotion dur="2.8s" begin="0s" repeatCount="indefinite" path="M840 300 Q960.0 40 1080 300" keyPoints="1;0" keyTimes="0;1" calcMode="linear"/></circle><circle r="7" fill="#fff"><animateMotion dur="2.8s" begin="-0.8s" repeatCount="indefinite" path="M840 300 Q960.0 40 1080 300" keyPoints="1;0" keyTimes="0;1" calcMode="linear"/></circle><circle r="7" fill="#fff"><animateMotion dur="2.8s" begin="-1.6s" repeatCount="indefinite" path="M840 300 Q960.0 40 1080 300" keyPoints="1;0" keyTimes="0;1" calcMode="linear"/></circle>
+</svg>

@@ -1,0 +1,220 @@
+import Foundation
+import SwiftUI
+import UserNotifications
+import ServiceManagement
+
+@MainActor final class Monitor: ObservableObject {
+    enum Phase: String { case idle, steady = "Checking lag and lost replies", dns = "Timing website lookups", down = "Testing download", up = "Testing upload", both = "Testing both directions at once" }
+    @Published var samples: [Sample] = []
+    @Published var wifi: WifiInfo?
+    @Published var router: String?
+    @Published var profile: RouterProfile?
+    @Published var verdict = Verdict(level: .checking, title: "Checking your connection", detail: "This takes about 10 seconds.")
+    @Published var phase = Phase.idle
+    @Published var history: [SpeedResult] = []
+    @Published var testError: String?
+    @Published var traffic: Traffic?
+    @Published var trafficLog: [Traffic] = []          // recent live speeds, oldest first
+    @Published var trace: [Traffic] = []               // live speeds during the current test
+    @Published var partDown: Double?                   // finished part of the current test
+    @Published var steps: [Phase] = []
+    @Published var outages: [Outage] = []
+    @Published var spots: [Spot] = []
+    @Published var dataUse: [String: [Double]] = [:]   // "2026-12-28": [bytes down, bytes up]
+    @Published var loginNote: String?
+    private var tracker = OutageTracker()
+    private var lastUseSave = Date()
+    @Published var notifyNote: String?
+    private var phaseSamples: [Sample] = []
+    private var current: Process?
+    private var lastNotified: [String: Date] = [:]
+    private var pendingWarn = 0
+    private var lastRead = Date.distantPast
+    private var profileTries = 0
+    private var cancelled = false
+    private var quietUntil = Date.distantPast
+    private let live: Bool
+    private var awake: NSObjectProtocol?
+    private static let folder: URL = {
+        let d = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Hop")
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d }()
+    private static func load<T: Decodable>(_ name: String, _ empty: T) -> T {
+        let url = folder.appendingPathComponent(name)
+        guard let d = try? Data(contentsOf: url) else { return empty }
+        if let v = try? JSONDecoder().decode(T.self, from: d) { return v }
+        // Keep a file that can't be read instead of overwriting it.
+        try? FileManager.default.moveItem(at: url, to: folder.appendingPathComponent("\(name).unreadable-\(Int(Date().timeIntervalSince1970))"))
+        return empty }
+    private func save<T: Encodable>(_ v: T, _ name: String) {
+        guard live else { return }
+        try? JSONEncoder().encode(v).write(to: Self.folder.appendingPathComponent(name), options: .atomic) }
+
+    init(live: Bool = true) {
+        self.live = live
+        guard live else { return }
+        signal(SIGPIPE, SIG_IGN)   // macOS closes sockets when Local Network access is refused
+        history = Self.load("history.json", []); outages = Self.load("outages.json", []); spots = Self.load("spots.json", []); dataUse = Self.load("data.json", [:])
+        for i in outages.indices where outages[i].end == nil { outages[i].end = outages[i].start }   // Hop quit during it, so the length is unknown
+        // Without this, macOS slows Hop down when its window is closed, and outages would be missed. The Mac can still sleep.
+        awake = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Watching the connection")
+        Task { await loop() }
+        Task { await trafficLoop() }
+    }
+
+    var recent: [Sample] { samples.suffix(15).filter { $0.time > Date().addingTimeInterval(-40) } }
+    var routerMs: Double? { median(recent.compactMap(\.router.value)) }
+    var netMs: Double? { median(recent.compactMap(\.net.value)) }
+    var routerBlocked: Bool { recent.count >= 5 && routerMs == nil && netMs != nil }
+
+    private func loop() async {
+        while !Task.isCancelled {
+            if Date().timeIntervalSince(lastRead) >= 2 {
+                lastRead = Date()
+                let (g, w) = await Self.background { (gateway(), readWifi()) }
+                wifi = w
+                if g != router { router = g; profile = nil; profileTries = 0; samples = [] }
+                if profile == nil, profileTries < 5 || routerMs != nil && profileTries < 10, let g { profileTries += 1; profile = RouterProfile.match(mac: await Self.background { routerMAC(g) }) }
+            }
+            if let g = router {
+                async let r = Self.background { ping(g) }
+                async let n = Self.background { ping("1.1.1.1") }
+                let s = Sample(time: Date(), router: await r, net: await n)
+                // Skip readings taken while a finished test was still draining.
+                if s.time > quietUntil { samples.append(s) }
+                samples.removeAll { $0.time < Date().addingTimeInterval(-180) }
+                if phase != .idle { phaseSamples.append(s) }
+            }
+            if phase == .idle && Date() > quietUntil { judge(); watchOutage(); await dailyTest() } else { tracker.skip(at: Date()) }
+            try? await Task.sleep(nanoseconds: phase == .idle ? 2_000_000_000 : 300_000_000)
+        }
+    }
+
+    /// Live speed for the menu bar. It only reads counters, so it uses no data.
+    private func trafficLoop() async {
+        var last: (name: String, received: UInt64, sent: UInt64)?
+        var at = DispatchTime.now().uptimeNanoseconds
+        while !Task.isCancelled {
+            let now = await Self.background { trafficCounters() }
+            let t = DispatchTime.now().uptimeNanoseconds
+            if let a = last, let b = now, a.name == b.name {
+                traffic = rate(from: (a.received, a.sent), to: (b.received, b.sent), seconds: Double(t - at) / 1e9)
+                if b.received >= a.received, b.sent >= a.sent { count(b.received - a.received, b.sent - a.sent) }
+                if let x = traffic { trafficLog = trafficLog.suffix(39) + [x]; if phase != .idle { trace.append(x) } }
+            } else { traffic = nil }
+            last = now; at = t
+            // Check more often during a test, so its dials move in real time.
+            for _ in 0..<4 { try? await Task.sleep(nanoseconds: 500_000_000); if phase != .idle { break } }
+        }
+    }
+
+    private func watchOutage() {
+        var cause: String?
+        if router == nil { cause = Outage.wifi }
+        else if let s = samples.last, s.net != .blocked, s.net.value == nil { cause = s.router == .timeout ? Outage.router : Outage.internet }
+        guard let o = tracker.note(cause, at: Date()) else { return }
+        if let i = outages.firstIndex(where: { $0.id == o.id }) { outages[i] = o } else { outages.insert(o, at: 0) }
+        outages = Array(outages.prefix(1000)); save(outages, "outages.json")
+    }
+    func clearOutages() { outages = []; save(outages, "outages.json") }
+
+    private func dailyTest() async {
+        let d = UserDefaults.standard
+        guard d.bool(forKey: "daily"), router != nil, netMs != nil, dailyDue(now: Date(), hour: d.object(forKey: "dailyHour") as? Int ?? 20, last: d.object(forKey: "dailyLast") as? Date) else { return }
+        d.set(Date(), forKey: "dailyLast"); startTest()
+    }
+
+    static func day(_ d: Date = Date()) -> String { let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd"; return f.string(from: d) }
+    private func count(_ down: UInt64, _ up: UInt64) {
+        let k = Self.day(), v = dataUse[k] ?? [0, 0]
+        dataUse[k] = [v[0] + Double(down), v[1] + Double(up)]
+        if Date().timeIntervalSince(lastUseSave) > 60 { lastUseSave = Date(); save(dataUse, "data.json") }
+    }
+    /// Data used this calendar month while Hop was open, in GB.
+    var monthGB: (down: Double, up: Double) {
+        let m = dataUse.filter { $0.key.hasPrefix(Self.day().prefix(7)) }.values
+        return (m.reduce(0) { $0 + $1[0] } / 1e9, m.reduce(0) { $0 + $1[1] } / 1e9) }
+
+    func mark(_ name: String) { guard let w = wifi else { return }; spots.append(Spot(name: name, rssi: w.rssi)); save(spots, "spots.json") }
+    func removeSpot(_ s: Spot) { spots.removeAll { $0.id == s.id }; save(spots, "spots.json") }
+
+    var opensAtLogin: Bool { SMAppService.mainApp.status == .enabled }
+    func setOpenAtLogin(_ on: Bool) {
+        do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }; loginNote = nil }
+        catch { loginNote = "macOS didn't allow this. Move Hop to Applications, then try again." }
+        objectWillChange.send() }
+
+    private func judge() {
+        let v = liveVerdict(online: router != nil, wifi: wifi, recent: recent)
+        // A warning must hold for three checks in a row, so one bad moment doesn't raise it.
+        if v.level == .warn { pendingWarn += 1; if pendingWarn < 3 { return } } else { pendingWarn = 0 }
+        if v != verdict { verdict = v; if v.level == .warn { notify(v) } }
+    }
+
+    private func notify(_ v: Verdict) {
+        guard UserDefaults.standard.bool(forKey: "notify"), Date().timeIntervalSince(lastNotified[v.title] ?? .distantPast) > 600 else { return }
+        lastNotified[v.title] = Date()
+        let c = UNMutableNotificationContent(); c.title = v.title; c.body = v.detail
+        UNUserNotificationCenter.current().add(.init(identifier: v.title, content: c, trigger: nil))
+    }
+
+    func enableNotifications() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { ok, _ in
+            Task { @MainActor in
+                self.notifyNote = ok ? nil : "Allow Hop in System Settings, under Notifications."
+                if !ok { UserDefaults.standard.set(false, forKey: "notify") } } }
+    }
+
+    func startTest(ultimate: Bool = false) { guard phase == .idle else { return }; Task { await runTest(ultimate: ultimate) } }
+    func cancelTest() { cancelled = true; current?.terminate() }
+
+    func runTest(ultimate: Bool = false) async {
+        guard router != nil else { testError = "Connect to a network first."; return }
+        testError = nil; cancelled = false; trace = []; partDown = nil
+        steps = ultimate ? [.steady, .dns, .down, .up, .both] : [.down, .up]
+        var idleR = routerMs, idleN = netMs, bytes = 0.0, jit: Double?, loss = 0.0, dns: Double?
+        defer { phase = .idle; current = nil; samples = []; quietUntil = Date().addingTimeInterval(3) }
+        func fail() { testError = cancelled ? nil : "The test didn't finish. Try again." }
+        func enter(_ p: Phase) { phaseSamples = []; phase = p }
+        func lag(_ k: KeyPath<Sample, PingResult>) -> Double? { median(phaseSamples.compactMap { $0[keyPath: k].value }) }
+
+        if ultimate {
+            enter(.steady)
+            for _ in 0..<24 where !cancelled { try? await Task.sleep(nanoseconds: 500_000_000) }
+            let n = phaseSamples.map(\.net)
+            idleR = lag(\.router); idleN = lag(\.net); jit = jitter(n.compactMap(\.value)); loss = lossPercent(n)
+            enter(.dns)
+            if !cancelled { dns = await Self.background { lookupTime() } }
+        }
+        enter(.down)
+        guard !cancelled, let d = await quality(["-u"]), !cancelled, let down = d["dl_throughput"] as? Double else { return fail() }
+        partDown = down / 1e6; bytes += d["dl_bytes_transferred"] as? Double ?? 0
+        let downR = lag(\.router), downN = lag(\.net)
+        enter(.up)
+        guard let u = await quality(["-d"]), !cancelled, let up = u["ul_throughput"] as? Double else { return fail() }
+        bytes += u["ul_bytes_transferred"] as? Double ?? 0
+        let upR = lag(\.router), upN = lag(\.net)
+        var deep: Deep?
+        if ultimate {
+            enter(.both)
+            guard let b = await quality([]), !cancelled, let bd = b["dl_throughput"] as? Double, let bu = b["ul_throughput"] as? Double else { return fail() }
+            bytes += (b["dl_bytes_transferred"] as? Double ?? 0) + (b["ul_bytes_transferred"] as? Double ?? 0)
+            deep = Deep(jitter: jit, loss: loss, dns: dns, bothDown: bd / 1e6, bothUp: bu / 1e6, bothNet: lag(\.net))
+        }
+        history.insert(SpeedResult(date: Date(), down: down / 1e6, up: up / 1e6, idleRouter: idleR, idleNet: idleN,
+            downRouter: downR, downNet: downN, upRouter: upR, upNet: upN, megabytes: bytes / 1e6, deep: deep), at: 0)
+        history = Array(history.prefix(1000)); save()
+    }
+    private func save() { save(history, "history.json") }
+    func clearHistory() { history = []; save() }
+
+    private func quality(_ flags: [String]) async -> [String: Any]? {
+        let data = await Self.background { run("/usr/bin/networkQuality", flags + ["-c", "-M", "20"]) { p in
+            Task { @MainActor in self.current = p } } }
+        return data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+    }
+
+    nonisolated static func background<T>(_ f: @escaping () -> T) async -> T {
+        await withCheckedContinuation { c in DispatchQueue.global(qos: .userInitiated).async { c.resume(returning: f()) } }
+    }
+}
