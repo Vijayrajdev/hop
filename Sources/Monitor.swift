@@ -328,3 +328,8 @@ import ServiceManagement
         await withCheckedContinuation { c in DispatchQueue.global(qos: .userInitiated).async { c.resume(returning: f()) } }
     }
 }
+
+/// The owner's setting decides whether Hop stays open without its window, not the macOS default.
+final class KeepOpen: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { !UserDefaults.standard.bool(forKey: "background") }
+}
