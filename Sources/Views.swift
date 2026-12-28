@@ -28,17 +28,15 @@ struct Tilt: ViewModifier {
 }
 
 struct PillButton: ButtonStyle {
-    var fill = Color.pink, line = Color.clear
-    @ViewState private var over = false
+    var tint: Color? = .pink
+    var filled = false      // for the menu bar panel: macOS greys tinted glass in inactive windows, a fill keeps its colour
     @Environment(\.isEnabled) var on
     func makeBody(configuration c: Configuration) -> some View {
         c.label.font(.system(size: 14, weight: .bold)).lineLimit(1).fixedSize().foregroundStyle(.white).padding(.horizontal, 18).frame(height: 38)
-            .background(fill, in: Capsule(style: .circular)).overlay(Capsule(style: .circular).strokeBorder(line, lineWidth: 1.5))
-            .brightness(over && on ? 0.08 : 0).scaleEffect(c.isPressed ? 0.96 : 1).opacity(on ? 1 : 0.45)
-            .animation(.easeOut(duration: 0.15), value: over).onHover { over = $0 }.contentShape(Capsule())
+            .background(filled ? tint ?? .clear : .clear, in: Capsule()).glass(Capsule(), tint: tint, press: on).scaleEffect(c.isPressed ? 0.97 : 1).opacity(on ? 1 : 0.45).contentShape(Capsule())
     }
 }
-extension ButtonStyle where Self == PillButton { static var quiet: PillButton { PillButton(fill: Color.blue.opacity(0.18), line: .blue) } }
+extension ButtonStyle where Self == PillButton { static var quiet: PillButton { PillButton(tint: Color.blue.opacity(0.35)) } }
 
 struct Row: View {
     let k: String, v: String
@@ -56,24 +54,19 @@ struct ContentView: View {
     @ObservedObject var m: Monitor
     @AppStorage("page") private var page = Page.live
     @ViewState private var settings = false
-    @Namespace private var tab
-    @Environment(\.accessibilityReduceMotion) var still
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 4) {
-                ForEach(Array(Page.allCases.enumerated()), id: \.element) { i, p in
-                    Button { withAnimation(still ? nil : .spring(duration: 0.35)) { page = p } } label: {
-                        Text(p.rawValue).font(.system(size: 13, weight: .bold)).foregroundStyle(page == p ? .white : Color.soft).padding(.horizontal, 14).frame(height: 30)
-                            .background { if page == p { Capsule().fill(Color.blue.opacity(0.45)).matchedGeometryEffect(id: "tab", in: tab) } }.contentShape(Capsule())
-                    }.buttonStyle(.plain).keyboardShortcut(KeyEquivalent(Character("\(i + 1)"))).accessibilityAddTraits(page == p ? .isSelected : [])
-                }
-                Spacer()
-                Button { settings.toggle() } label: { Image(systemName: "gearshape.fill").font(.system(size: 15)).frame(width: 32, height: 30).contentShape(Rectangle()) }
-                    .buttonStyle(.plain).keyboardShortcut(",").accessibilityLabel("Settings").help("Settings")
-                    .popover(isPresented: $settings, arrowEdge: .bottom) { SettingsPanel(m: m) }
-            }.padding(.horizontal, 24).padding(.vertical, 10)
-            ScrollView { content.frame(maxWidth: 1080).frame(maxWidth: .infinity) }
-        }
+        ScrollView { content.frame(maxWidth: 1080).frame(maxWidth: .infinity) }
+            .safeAreaInset(edge: .top, spacing: 0) {              // floats, so the page scrolls behind the glass
+                GlassGroup {
+                    HStack(spacing: 10) {
+                        GlassTabs(items: Page.allCases, title: \.rawValue, pick: $page, keys: true)
+                        Button { settings.toggle() } label: { Image(systemName: "gearshape.fill").font(.system(size: 15)).frame(width: 38, height: 38).contentShape(Circle()) }
+                            .buttonStyle(.plain).glass(Circle(), tint: Color.base.opacity(0.55), press: true).keyboardShortcut(",").accessibilityLabel("Settings").help("Settings")
+                            .popover(isPresented: $settings, arrowEdge: .bottom) { SettingsPanel(m: m) }
+                    }
+                }.frame(maxWidth: .infinity).padding(.vertical, 8)
+            }
+            .id(page).ignoresSafeArea(.container, edges: .top)          // each page starts at its top
         .background(Color.base).foregroundStyle(.white).preferredColorScheme(.dark).tint(.blue).frame(minWidth: 840, minHeight: 600)
     }
     @ViewBuilder var content: some View {
@@ -91,9 +84,10 @@ struct LivePage: View {
         VStack(alignment: .leading, spacing: 28) {
             header.padding(.horizontal, 32)
             RouteView(state: RouteState(routerMs: m.routerMs, netMs: m.netMs, traffic: m.traffic ?? Traffic(), recent: m.trafficLog.map(\.down), selected: stop, still: still)) { s in withAnimation(still ? nil : .easeOut(duration: 0.25)) { stop = s } }
-                .frame(height: 340)
-                .overlay(alignment: .bottomTrailing) { Text("Drag to look around, click a stop for details").font(.system(size: 12)).foregroundStyle(Color.soft).padding(.trailing, 32) }
+                .frame(height: 400)
                 .accessibilityElement().accessibilityLabel("Route from this Mac to the internet. Router \(msText(m.routerMs)), internet \(msText(m.netMs)).")
+                .overlay(alignment: .bottom) { GlassTabs(items: Stop.allCases, title: \.name, pick: $stop) }
+                .overlay(alignment: .bottomTrailing) { Text("Drag to look around").font(.system(size: 12)).foregroundStyle(Color.soft).padding(.trailing, 32).padding(.bottom, 12) }
             HStack(alignment: .top, spacing: 48) {
                 SpeedPanel(m: m).frame(maxWidth: .infinity, alignment: .leading)
                 StopPanel(m: m, stop: $stop).frame(maxWidth: .infinity, alignment: .leading)
@@ -218,8 +212,7 @@ struct StopPanel: View {
     @Binding var stop: Stop
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack { Text(stop.name).font(wide(18)); Spacer()
-                Picker("Stop", selection: $stop) { ForEach(Stop.allCases) { Text($0.name).tag($0) } }.pickerStyle(.segmented).labelsHidden().fixedSize() }
+            Text(stop.name).font(wide(18))
             switch stop { case .mac: mac; case .router: router; case .internet: internet }
         }
     }
@@ -279,7 +272,7 @@ struct LagChart: View {
                     RuleMark(x: .value("Time", p.time)).foregroundStyle(.white.opacity(0.6)).lineStyle(.init(lineWidth: 1))
                         .annotation(position: .top, spacing: 0, overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
                             VStack(alignment: .leading, spacing: 2) { Text(p.time.formatted(date: .omitted, time: .standard)).foregroundStyle(Color.soft); Text("Router \(word(p.router))"); Text("Internet \(word(p.net))") }
-                                .font(.system(size: 12, weight: .semibold)).padding(8).background(Color(hex: 0x0A2C66), in: RoundedRectangle(cornerRadius: 8)) } }
+                                .font(.system(size: 12, weight: .semibold)).padding(10).glass(RoundedRectangle(cornerRadius: 12), tint: Color.base.opacity(0.6)) } }
             }
             .chartXScale(domain: Date().addingTimeInterval(-180)...Date()).chartYScale(domain: 0...top)
             .chartXAxis { AxisMarks(values: .stride(by: .minute)) { _ in AxisValueLabel(format: .dateTime.hour().minute()).foregroundStyle(Color.soft) } }

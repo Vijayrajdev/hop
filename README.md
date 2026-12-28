@@ -8,7 +8,7 @@
 
 When your internet feels slow, is it your Wi-Fi or your provider? Hop measures the delay to your router and the delay to the internet separately, so you can see which one is at fault.
 
-<p align="center"><img src="docs/live.png" alt="Hop's main window, with a 3D route from Mac to router to internet, speed dials and a lag chart" width="860"></p>
+<p align="center"><img src="docs/live.png" alt="Hop's main window, with a 3D route from Mac to router to internet, speed dials and router details" width="860"></p>
 
 ## What it does
 
@@ -43,21 +43,21 @@ You need a Mac with macOS 14 or later. You don't need the full Xcode.
    git clone https://github.com/Vijayrajdev/hop.git && cd hop
    ```
 
-3. Build Hop. This also runs its checks:
+3. Build Hop and put it in your Applications folder. This also runs its checks:
 
    ```bash
-   ./build.sh
+   ./build.sh install
    ```
 
 4. Open it:
 
    ```bash
-   open Hop.app
+   open /Applications/Hop.app
    ```
 
 5. When macOS asks if Hop can find devices on your local network, click **Allow**. Hop needs this to measure your router.
 
-To keep Hop, move `Hop.app` to your Applications folder. It has been tested on Apple silicon only. The build script also targets Intel Macs, but that is untested.
+To update later, quit Hop, run `git pull`, then repeat step 3. Hop has been tested on Apple silicon only. The build script also targets Intel Macs, but that is untested.
 
 ## Good to know
 
@@ -87,6 +87,8 @@ Hop uses **Lastlap**, a three-colour theme.
 | Navy | Blue | Magenta |
 |---|---|---|
 | `#01183B` | `#3C7FE5` | `#ED1F7E` |
+
+On macOS 26 or later, the tabs, buttons and stop picker use Apple's Liquid Glass. Older versions show the same layout in solid colours.
 
 ## Author and license
 

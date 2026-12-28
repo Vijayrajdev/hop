@@ -1,5 +1,7 @@
 #!/bin/bash
-# Builds Hop.app next to this script. Needs only Apple's Command Line Tools.
+# Builds Hop. Needs only Apple's Command Line Tools.
+#   ./build.sh install   puts Hop in your Applications folder
+#   ./build.sh           builds .build/Hop.app only (hidden, so Hop isn't listed twice)
 set -euo pipefail
 cd "$(dirname "$0")"
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
@@ -18,8 +20,8 @@ cat > "$T/Hop.app/Contents/Info.plist" <<'P'
 <key>CFBundleExecutable</key><string>Hop</string>
 <key>CFBundleIconFile</key><string>Hop</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>2.1</string>
-<key>CFBundleVersion</key><string>3</string>
+<key>CFBundleShortVersionString</key><string>2.2</string>
+<key>CFBundleVersion</key><string>4</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSLocalNetworkUsageDescription</key><string>Hop checks how quickly your router responds.</string>
@@ -27,5 +29,7 @@ cat > "$T/Hop.app/Contents/Info.plist" <<'P'
 P
 cp LICENSE "$T/Hop.app/Contents/Resources/LICENSE"
 codesign --force -s - "$T/Hop.app"
-rm -rf Hop.app; mv "$T/Hop.app" Hop.app
-echo "Built $(pwd)/Hop.app"
+if [ "${1:-}" = install ]; then out=/Applications; else out="$(pwd)/.build"; mkdir -p "$out"; fi
+if [ "$out" = /Applications ] && pgrep -f '^/Applications/Hop.app/' >/dev/null; then echo "Hop is open. Quit it, then run this again."; exit 1; fi
+rm -rf "$out/Hop.app"; mv "$T/Hop.app" "$out/Hop.app"
+echo "Built $out/Hop.app"

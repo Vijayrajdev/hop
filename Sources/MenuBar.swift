@@ -51,6 +51,7 @@ struct Bars3D: View {
 struct MenuPanel: View {
     @ObservedObject var m: Monitor
     @Environment(\.openWindow) var openWindow
+    @Environment(\.accessibilityReduceTransparency) var solid
     var testing: Bool { m.phase != .idle }
     var body: some View {
         let t = m.traffic ?? Traffic()
@@ -64,12 +65,12 @@ struct MenuPanel: View {
                 .accessibilityElement(children: .ignore).accessibilityLabel("Router \(msText(m.routerMs)), internet \(msText(m.netMs))")
             if let s = m.history.first { Row(k: "Last speed test", v: "\(mbps(s.down)) down, \(mbps(s.up)) up") }
             HStack(spacing: 8) {
-                if testing { Button("Stop test") { m.cancelTest() }.buttonStyle(.quiet) } else { Button("Run speed test") { m.startTest() }.buttonStyle(PillButton()) }
+                if testing { Button("Stop test") { m.cancelTest() }.buttonStyle(.quiet) } else { Button("Run speed test") { m.startTest() }.buttonStyle(PillButton(filled: true)) }
                 Button("Open") { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }.buttonStyle(.quiet)
                 Spacer(minLength: 0)
                 Button { NSApp.terminate(nil) } label: { Image(systemName: "power").font(.system(size: 14, weight: .bold)).frame(width: 30, height: 38).contentShape(Rectangle()) }.buttonStyle(.plain).help("Quit Hop").accessibilityLabel("Quit Hop")
             }
-        }.padding(18).frame(width: 330).background(Color.base).foregroundStyle(.white).environment(\.colorScheme, .dark)
+        }.padding(18).frame(width: 330).background(Color.base.opacity(solid ? 1 : 0.8)).foregroundStyle(.white).environment(\.colorScheme, .dark)
     }
     func speed(_ i: String, _ v: Double, _ label: String, _ c: Color) -> some View {
         VStack(alignment: .leading, spacing: 0) {
