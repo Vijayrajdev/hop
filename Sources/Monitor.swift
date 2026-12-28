@@ -26,6 +26,16 @@ import ServiceManagement
     @Published var spots: [Spot] = []
     @Published var dataUse: [String: [Double]] = [:]   // "2026-12-28": [bytes down, bytes up]
     @Published var loginNote: String?
+    @Published var call: CallCheck?
+    @Published var calling = false                     // the current test is a call check
+    @Published var apps: [AppUse]?                     // nil until the first reading
+    @Published var appsFailed = false
+    @Published var devices: [Device] = []
+    @Published var scanning = false
+    @Published var scanned: Date?
+    @Published var scanNote: String?
+    var network: String? { routerMAC ?? router }
+    var here: [Device] { devices.filter { $0.network == network } }
     private var tracker = OutageTracker()
     private var lastUseSave = Date()
     @Published var notifyNote: String?
@@ -58,7 +68,8 @@ import ServiceManagement
         self.live = live
         guard live else { return }
         signal(SIGPIPE, SIG_IGN)   // macOS closes sockets when Local Network access is refused
-        history = Self.load("history.json", []); outages = Self.load("outages.json", []); spots = Self.load("spots.json", []); dataUse = Self.load("data.json", [:])
+        history = Self.load("history.json", []); outages = Self.load("outages.json", []); spots = Self.load("spots.json", []); dataUse = Self.load("data.json", [:]); devices = Self.load("devices.json", [])
+        if UserDefaults.standard.bool(forKey: "widget") { Task { DesktopWidget.shared.set(true, self) } }
         for i in outages.indices where outages[i].end == nil { outages[i].end = outages[i].start }   // Hop quit during it, so the length is unknown
         // Without this, macOS slows Hop down when its window is closed, and outages would be missed. The Mac can still sleep.
         awake = ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep, reason: "Watching the connection")
@@ -88,7 +99,7 @@ import ServiceManagement
                 samples.removeAll { $0.time < Date().addingTimeInterval(-180) }
                 if phase != .idle { phaseSamples.append(s) }
             }
-            if phase == .idle && Date() > quietUntil { judge(); watchOutage(); await dailyTest() } else { tracker.skip(at: Date()) }
+            if phase == .idle && Date() > quietUntil { judge(); watchOutage(); weekly(); watchDevices(); await dailyTest() } else { tracker.skip(at: Date()) }
             try? await Task.sleep(nanoseconds: phase == .idle ? 2_000_000_000 : 300_000_000)
         }
     }
@@ -96,7 +107,7 @@ import ServiceManagement
     /// Notices a new router, even when it uses the same address as the last one, and forgets everything about the old one.
     func meet(_ ip: String?, _ mac: String?) {
         let changed = ip != router || (mac != nil && routerMAC != nil && mac != routerMAC)
-        if changed { router = ip; routerMAC = nil; model = nil; identity = nil; samples = []; tries = 0; nextTry = Date() }
+        if changed { router = ip; routerMAC = nil; model = nil; identity = nil; samples = []; scanned = nil; scanNote = nil; call = nil; tries = 0; nextTry = Date() }
         if let mac, mac != routerMAC { routerMAC = mac; model = (UserDefaults.standard.dictionary(forKey: "models") as? [String: String])?[mac] }
         guard live, let ip, identity == nil, tries < 4, Date() >= nextTry else { return }
         tries += 1; nextTry = Date().addingTimeInterval(20)
@@ -147,7 +158,60 @@ import ServiceManagement
     private func count(_ down: UInt64, _ up: UInt64) {
         let k = Self.day(), v = dataUse[k] ?? [0, 0]
         dataUse[k] = [v[0] + Double(down), v[1] + Double(up)]
-        if Date().timeIntervalSince(lastUseSave) > 60 { lastUseSave = Date(); save(dataUse, "data.json") }
+        if Date().timeIntervalSince(lastUseSave) > 60 { lastUseSave = Date(); save(dataUse, "data.json"); checkLimit() }
+    }
+    private func checkLimit() {
+        let d = UserDefaults.standard, limit = d.double(forKey: "limit"), g = monthGB, stage = limitStage(used: g.down + g.up, limit: limit)
+        let key = "\(Self.day().prefix(7)) \(limit) \(stage)"
+        guard stage > 0, d.string(forKey: "limitSent") != key else { return }
+        d.set(key, forKey: "limitSent")
+        post(stage == 100 ? "You've reached your data limit" : "You've used 80% of your data limit", "\(String(format: "%.1f", g.down + g.up)) GB of \(limit.formatted()) GB this month, counted while Hop was open.")
+    }
+
+    private func weekly() {
+        let d = UserDefaults.standard, now = Date()
+        guard d.bool(forKey: "weekly") else { return }
+        guard let last = d.object(forKey: "weeklySent") as? Date else { d.set(now, forKey: "weeklySent"); return }
+        guard now.timeIntervalSince(last) >= 7 * 86400 else { return }
+        d.set(now, forKey: "weeklySent")
+        post("Your internet this week", weekText(week(endingAt: now, history: history, outages: outages), before: week(endingAt: now.addingTimeInterval(-7 * 86400), history: history, outages: outages)))
+    }
+
+    /// Networks the owner asked Hop to watch. Hop never scans any other network by itself.
+    var watched: Bool { network.map { (UserDefaults.standard.stringArray(forKey: "watched") ?? []).contains($0) } ?? false }
+    func setWatched(_ on: Bool) {
+        guard let n = network else { return }
+        var l = (UserDefaults.standard.stringArray(forKey: "watched") ?? []).filter { $0 != n }; if on { l.append(n); askToNotify { _ in } }
+        UserDefaults.standard.set(l, forKey: "watched"); objectWillChange.send() }
+    private func watchDevices() { if watched, routerMAC != nil, !scanning, Date().timeIntervalSince(scanned ?? .distantPast) > 300 { Task { await scan() } } }
+    func scan() async {
+        guard !scanning, let r = router, let n = network else { return }
+        scanning = true; defer { scanning = false }
+        let found = await Self.background { scanNetwork(router: r) }
+        guard n == network else { return }                 // the Mac moved to another network meanwhile
+        scanned = Date()
+        guard let found else { scanNote = "This network can't be scanned."; return }
+        scanNote = found.isEmpty ? "Nothing answered. Some networks hide devices from each other. Also check that Hop is on in System Settings, under Privacy & Security, Local Network." : nil
+        let x = merge(devices, found, network: n, now: Date()); devices = x.all; save(devices, "devices.json")
+        if watched, let f = x.new.first { post(x.new.count == 1 ? "New device on your Wi-Fi" : "\(x.new.count) new devices on your Wi-Fi", x.new.count == 1 ? "\(f.title) joined at \(f.ip)." : x.new.map(\.title).joined(separator: ", ")) }
+    }
+    func rename(_ d: Device, _ name: String) { guard let i = devices.firstIndex(where: { $0.id == d.id && $0.network == d.network }) else { return }
+        let t = name.trimmingCharacters(in: .whitespaces); devices[i].label = t.isEmpty ? nil : t; devices[i].isNew = false; save(devices, "devices.json") }
+    func forget(_ d: Device) { devices.removeAll { $0.id == d.id && $0.network == d.network }; save(devices, "devices.json") }
+
+    /// Runs while the Usage page is open, and stops with it.
+    func watchApps() async {
+        apps = nil; var total: [String: Double] = [:]
+        while !Task.isCancelled {
+            let now = await Self.background { appTraffic() }
+            guard !Task.isCancelled else { return }
+            appsFailed = now == nil
+            if let now {
+                for x in now { total[x.id, default: 0] += x.total }
+                let old = (apps ?? []).filter { a in !now.contains { $0.id == a.id } }.map { a -> AppUse in var b = a; b.down = 0; b.up = 0; return b }
+                apps = (now + old).map { a in var b = a; b.total = total[a.id] ?? 0; return b }.sorted { ($0.down + $0.up, $0.total) > ($1.down + $1.up, $1.total) } }
+            try? await Task.sleep(nanoseconds: now == nil ? 5_000_000_000 : 500_000_000)
+        }
     }
     /// Data used this calendar month while Hop was open, in GB.
     var monthGB: (down: Double, up: Double) {
@@ -172,20 +236,39 @@ import ServiceManagement
 
     private func notify(_ v: Verdict) {
         guard UserDefaults.standard.bool(forKey: "notify"), Date().timeIntervalSince(lastNotified[v.title] ?? .distantPast) > 600 else { return }
-        lastNotified[v.title] = Date()
-        let c = UNMutableNotificationContent(); c.title = v.title; c.body = v.detail
-        UNUserNotificationCenter.current().add(.init(identifier: v.title, content: c, trigger: nil))
+        lastNotified[v.title] = Date(); post(v.title, v.detail)
+    }
+    private func post(_ title: String, _ body: String) {
+        guard live else { return }
+        let c = UNMutableNotificationContent(); c.title = title; c.body = body
+        UNUserNotificationCenter.current().add(.init(identifier: title, content: c, trigger: nil))
     }
 
-    func enableNotifications() {
+    func enableNotifications(_ key: String = "notify") { askToNotify { if !$0 { UserDefaults.standard.set(false, forKey: key) } } }
+    func askToNotify(_ done: @escaping @MainActor (Bool) -> Void) {
+        guard live else { return }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { ok, _ in
-            Task { @MainActor in
-                self.notifyNote = ok ? nil : "Allow Hop in System Settings, under Notifications."
-                if !ok { UserDefaults.standard.set(false, forKey: "notify") } } }
+            Task { @MainActor in self.notifyNote = ok ? nil : "Allow Hop in System Settings, under Notifications."; done(ok) } }
     }
 
     func startTest(ultimate: Bool = false) { guard phase == .idle else { return }; Task { await runTest(ultimate: ultimate) } }
     func cancelTest() { cancelled = true; current?.terminate() }
+
+    func startCall() { guard phase == .idle else { return }; Task { await runCall() } }
+    /// About 15 seconds: steady lag first, then a short burst each way. The bursts can read low, but only need to prove there's room for a call.
+    func runCall() async {
+        guard router != nil else { testError = "Connect to a network first."; return }
+        testError = nil; cancelled = false; trace = []; partDown = nil; call = nil; calling = true; steps = [.steady, .down, .up]
+        defer { phase = .idle; calling = false; current = nil; samples = []; quietUntil = Date().addingTimeInterval(3) }
+        phaseSamples = []; phase = .steady
+        for _ in 0..<12 where !cancelled { try? await Task.sleep(nanoseconds: 500_000_000) }
+        let n = phaseSamples.map(\.net), v = n.compactMap(\.value)
+        phaseSamples = []; phase = .down
+        guard !cancelled, let d = await quality(["-u"], seconds: 4), !cancelled, let down = d["dl_throughput"] as? Double else { testError = cancelled ? nil : "The call check didn't finish. Try again."; return }
+        partDown = down / 1e6; phaseSamples = []; phase = .up
+        guard let u = await quality(["-d"], seconds: 4), !cancelled, let up = u["ul_throughput"] as? Double else { testError = cancelled ? nil : "The call check didn't finish. Try again."; return }
+        call = callCheck(down: down / 1e6, up: up / 1e6, lag: median(v), jitter: jitter(v), loss: lossPercent(n), uploadLag: median(phaseSamples.compactMap(\.net.value)))
+    }
 
     func runTest(ultimate: Bool = false) async {
         guard router != nil else { testError = "Connect to a network first."; return }
@@ -227,8 +310,8 @@ import ServiceManagement
     private func save() { save(history, "history.json") }
     func clearHistory() { history = []; save() }
 
-    private func quality(_ flags: [String]) async -> [String: Any]? {
-        let data = await Self.background { run("/usr/bin/networkQuality", flags + ["-c", "-M", "20"]) { p in
+    private func quality(_ flags: [String], seconds: Int = 20) async -> [String: Any]? {
+        let data = await Self.background { run("/usr/bin/networkQuality", flags + ["-c", "-M", "\(seconds)"]) { p in
             Task { @MainActor in self.current = p } } }
         return data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
     }

@@ -64,6 +64,9 @@ struct MenuPanel: View {
             HStack(spacing: 6) { spot("laptopcomputer"); leg(m.routerMs, 50); spot("wifi.router.fill"); leg(m.netMs, 150); spot("globe") }
                 .accessibilityElement(children: .ignore).accessibilityLabel("Router \(msText(m.routerMs)), internet \(msText(m.netMs))")
             if let s = m.history.first { Row(k: "Last speed test", v: "\(mbps(s.down)) down, \(mbps(s.up)) up") }
+            if !testing { HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) { Text(m.call?.title ?? "Joining a video call?").font(.system(size: 13, weight: .semibold)); Text(m.call.map { "Checked at \($0.date.formatted(date: .omitted, time: .shortened))" } ?? "Check in about 15 seconds").font(.system(size: 12)).foregroundStyle(Color.soft) }.fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0); Button("Check") { m.startCall() }.buttonStyle(.quiet).accessibilityLabel("Call check") } }
             HStack(spacing: 8) {
                 if testing { Button("Stop test") { m.cancelTest() }.buttonStyle(.quiet) } else { Button("Run speed test") { m.startTest() }.buttonStyle(PillButton(filled: true)) }
                 Button("Open") { openWindow(id: "main"); NSApp.activate(ignoringOtherApps: true) }.buttonStyle(.quiet)

@@ -48,7 +48,7 @@ struct Row: View {
 struct Note: View { let t: String; init(_ t: String) { self.t = t }
     var body: some View { Text(t).font(.system(size: 13)).foregroundStyle(Color.soft).fixedSize(horizontal: false, vertical: true) } }
 
-enum Page: String, CaseIterable, Identifiable { case live = "Live", history = "History", outages = "Outages", signal = "Signal finder", author = "Author"; var id: Self { self } }
+enum Page: String, CaseIterable, Identifiable { case live = "Live", history = "History", usage = "Usage", devices = "Devices", outages = "Outages", signal = "Signal finder", author = "Author"; var id: Self { self } }
 
 struct ContentView: View {
     @ObservedObject var m: Monitor
@@ -70,7 +70,7 @@ struct ContentView: View {
         .background(Color.base).foregroundStyle(.white).preferredColorScheme(.dark).tint(.blue).frame(minWidth: 840, minHeight: 600)
     }
     @ViewBuilder var content: some View {
-        switch page { case .live: LivePage(m: m); case .history: HistoryPage(m: m); case .outages: OutagePage(m: m); case .signal: SignalPage(m: m); case .author: AuthorPage() }
+        switch page { case .live: LivePage(m: m); case .history: HistoryPage(m: m); case .usage: UsagePage(m: m); case .devices: DevicesPage(m: m); case .outages: OutagePage(m: m); case .signal: SignalPage(m: m); case .author: AuthorPage() }
     }
 }
 
@@ -83,6 +83,7 @@ struct LivePage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 28) {
             header.padding(.horizontal, 32)
+            if !testing, let c = m.call { CallCard(c: c) { m.call = nil }.padding(.horizontal, 32) }
             RouteView(state: RouteState(routerMs: m.routerMs, netMs: m.netMs, traffic: m.traffic ?? Traffic(), recent: m.trafficLog.map(\.down), selected: stop, still: still)) { s in withAnimation(still ? nil : .easeOut(duration: 0.25)) { stop = s } }
                 .frame(height: 400)
                 .accessibilityElement().accessibilityLabel("Route from this Mac to the internet. Router \(msText(m.routerMs)), internet \(msText(m.netMs)).")
@@ -100,12 +101,13 @@ struct LivePage: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 10) {
                     if !testing, m.verdict.level == .warn { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.pink).font(.system(size: 22)).accessibilityLabel("Warning") }
-                    Text(testing ? "Testing your speed" : m.verdict.title).font(wide(25)).fixedSize(horizontal: false, vertical: true)
+                    Text(m.calling ? "Checking for your call" : testing ? "Testing your speed" : m.verdict.title).font(wide(25)).fixedSize(horizontal: false, vertical: true)
                 }
                 Text(testing ? "Lag rises during a test. That's expected." : m.verdict.detail).font(.system(size: 14)).foregroundStyle(Color.soft).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
             if testing { Button("Stop test") { m.cancelTest() }.buttonStyle(.quiet) } else {
+                Button("Call check") { m.startCall() }.buttonStyle(.quiet).keyboardShortcut("k").help("Takes about 15 seconds. Tells you if a video call will work.")
                 Button("Ultimate test") { confirm = true }.buttonStyle(.quiet).keyboardShortcut("u")
                     .confirmationDialog("Run the ultimate test?", isPresented: $confirm) { Button("Start test") { m.startTest(ultimate: true) }; Button("Cancel", role: .cancel) {} }
                         message: { Text("It takes about a minute and uses roughly \(expectedMB(ultimate: true, last: m.history.first)) MB. It checks speed, lag, lost replies, website lookups, and both directions at once.") }

@@ -27,6 +27,7 @@ struct HistoryPage: View {
                 Button("Export CSV") { problem = export(csv(m.history), name: "Hop speed tests \(Monitor.day()).csv", type: .commaSeparatedText) }.buttonStyle(PillButton()).disabled(m.history.isEmpty)
             }
             if let problem { Label(problem, systemImage: "exclamationmark.triangle.fill").font(.system(size: 13)) }
+            if !m.history.isEmpty || !m.outages.isEmpty { WeekPanel(m: m) }
             if !m.history.isEmpty {
                 HStack(alignment: .top, spacing: 48) { trend.frame(maxWidth: .infinity); parts.frame(width: 280) }
                 list
@@ -163,26 +164,49 @@ struct SignalPage: View {
 }
 
 enum Author {
-    static let name = "Vijay Raj CK"
-    static let links: [(String, String)] = [("GitHub: vijayrajdev", "https://github.com/vijayrajdev")]
+    static let name = "Vijay Raj CK", role = "Senior Data Engineer at Ingram Micro", place = "Chennai, India"
+    static let about = "Vijay designs and runs data platforms on Google Cloud and Databricks, from raw sources to the dashboards people trust. Hop started with a new fibre line at home and one question: is the Wi-Fi slow, or the provider?"
+    static let tools = "BigQuery, dbt, Airflow, Terraform, Python and TypeScript"
+    static let portfolio = "https://vijayrajck.vercel.app/"
+    static let links = [("GitHub", "https://github.com/Vijayrajdev"), ("LinkedIn", "https://www.linkedin.com/in/vijay-raj-02/"), ("X", "https://x.com/Vijayrjdev")]
+    static let work = [("Pipewright", "Turns your files into schemas, SQL, tests and pipelines to review.", "https://github.com/Vijayrajdev/Pipewright"),
+                       ("Sentinel-Forge", "A data ingestion platform that repairs itself.", "https://github.com/Vijayrajdev/sentinel"),
+                       ("Mandi-Pulse", "Price intelligence for India's agricultural wholesale markets.", "https://github.com/Vijayrajdev/mandi-pulse"),
+                       ("mac-cleanup", "A Mac cleanup that asks before it removes anything.", "https://github.com/Vijayrajdev/mac-cleanup")]
+    static let photo = Bundle.main.url(forResource: "author", withExtension: "jpg").flatMap { NSImage(contentsOf: $0) }
 }
 struct AuthorPage: View {
     @ViewState private var license = false
+    @Environment(\.openURL) var go
+    func visit(_ s: String) { if let u = URL(string: s) { go(u) } }
     var body: some View {
-        VStack(alignment: .leading, spacing: 32) {
-            HStack(spacing: 32) {
-                Image(nsImage: NSApplication.shared.applicationIconImage).resizable().frame(width: 150, height: 150).modifier(Tilt()).accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 36) {
+            HStack(alignment: .center, spacing: 36) {
+                Group { if let p = Author.photo { Image(nsImage: p).resizable().scaledToFill() } else { Image(systemName: "person.fill").font(.system(size: 70)).frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.blue.opacity(0.3)) } }
+                    .frame(width: 190, height: 190).clipShape(RoundedRectangle(cornerRadius: 36, style: .continuous)).overlay(RoundedRectangle(cornerRadius: 36, style: .continuous).strokeBorder(.white.opacity(0.3), lineWidth: 1.5))
+                    .shadow(color: .black.opacity(0.4), radius: 18, y: 12).modifier(Tilt()).accessibilityLabel("Photo of \(Author.name)")
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Hop").font(wide(44, .heavy)); Text("See where your internet slows down.").font(.system(size: 16))
-                    Note("Version \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.0")") }
+                    Text(Author.name).font(wide(34, .heavy)); Text(Author.role).font(.system(size: 16, weight: .semibold)); Note(Author.place)
+                    GlassGroup { HStack(spacing: 10) {
+                        Button("See portfolio") { visit(Author.portfolio) }.buttonStyle(PillButton())
+                        ForEach(Author.links, id: \.1) { l in Button(l.0) { visit(l.1) }.buttonStyle(.quiet) } } }.padding(.top, 8)
+                }
+            }
+            HStack(alignment: .top, spacing: 48) {
+                VStack(alignment: .leading, spacing: 10) { Text("About the author").font(wide(18)); Note(Author.about); Note("Works with \(Author.tools).") }.frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Other projects").font(wide(18)).padding(.bottom, 6)
+                    ForEach(Author.work, id: \.0) { w in
+                        Button { visit(w.2) } label: { HStack { VStack(alignment: .leading, spacing: 2) { Text(w.0).font(.system(size: 14, weight: .bold)); Note(w.1) }; Spacer(minLength: 8); Image(systemName: "arrow.up.right").foregroundStyle(Color.soft) }.padding(.vertical, 8).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityHint("Opens GitHub") }
+                }.frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack(alignment: .top, spacing: 48) {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Author").font(wide(18)); Text(Author.name).font(.system(size: 20, weight: .bold)); Note("Designed Hop for a new fibre line at home, to find out whether the Wi-Fi or the provider was slow.")
-                    ForEach(Author.links, id: \.1) { l in if let u = URL(string: l.1) { Link(l.0, destination: u).font(.system(size: 14, weight: .bold)) } }
-                }.frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: 14) { Image(nsImage: NSApplication.shared.applicationIconImage).resizable().frame(width: 52, height: 52).accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 2) { Text("Hop").font(wide(18)); Note("Version \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "3.0")") } }
+                    Note("See where your internet slows down.") }.frame(maxWidth: .infinity, alignment: .leading)
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Your privacy").font(wide(18)); Note("Hop has no account and no server. Tests, outages and places stay on this Mac.")
+                    Text("Your privacy").font(wide(18)); Note("Hop has no account and no server. Tests, outages, places and the device list stay on this Mac.")
                     Note("It pings your router and Cloudflare (1.1.1.1) every few seconds. Speed tests use Apple's servers, through the networkQuality tool in macOS.")
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -199,14 +223,22 @@ struct SettingsPanel: View {
     @ObservedObject var m: Monitor
     @AppStorage("plan") var plan = 0.0
     @AppStorage("notify") var notifyOn = false
+    @AppStorage("weekly") var weekly = false
+    @AppStorage("limit") var limit = 0.0
+    @AppStorage("widget") var widget = false
     @AppStorage("daily") var daily = false
     @AppStorage("dailyHour") var hour = 20
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Settings").font(wide(16))
             HStack { Text("Your plan's speed"); Spacer(); TextField("Not set", value: Binding(get: { plan > 0 ? plan : nil }, set: { plan = max(0, $0 ?? 0) }), format: .number).textFieldStyle(.roundedBorder).frame(width: 74).multilineTextAlignment(.trailing).accessibilityLabel("Your plan's speed in Mbps"); Text("Mbps") }
+            HStack { Text("Monthly data limit"); Spacer(); TextField("Not set", value: Binding(get: { limit > 0 ? limit : nil }, set: { limit = max(0, $0 ?? 0); if limit > 0 { m.askToNotify { _ in } } }), format: .number).textFieldStyle(.roundedBorder).frame(width: 74).multilineTextAlignment(.trailing).accessibilityLabel("Monthly data limit in gigabytes"); Text("GB").frame(width: 34, alignment: .leading) }
+            if limit > 0 { Note("Warns you at 80% and at the limit. Counts this Mac's data while Hop is open.") }
+            toggle("Show live speed on the desktop", $widget).onChange(of: widget) { _, on in DesktopWidget.shared.set(on, m) }
+            if widget { Note("Drag it anywhere. Right-click it to remove it.") }
             toggle("Notify me when something goes wrong", $notifyOn).onChange(of: notifyOn) { _, on in if on { m.enableNotifications() } }
             if let n = m.notifyNote { Note(n) }
+            toggle("Send me a weekly summary", $weekly).onChange(of: weekly) { _, on in if on { m.enableNotifications("weekly") } }
             toggle("Run a speed test every day", $daily)
             if daily { HStack { Text("Time"); Spacer(); Picker("Time", selection: $hour) { ForEach(0..<24) { h in Text(Calendar.current.date(from: DateComponents(hour: h))!.formatted(date: .omitted, time: .shortened)).tag(h) } }.labelsHidden().fixedSize() }
                 Note("Uses roughly \(expectedMB(ultimate: false, last: m.history.first)) MB a day. Hop must be open during that hour.") }

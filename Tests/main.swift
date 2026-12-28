@@ -65,4 +65,35 @@ check("finds WPS", parseIdentity(xml("A", "B", "urn:schemas-wifialliance-org:ser
 check("bad description is harmless", parseIdentity(Data("not xml <".utf8)) == RouterIdentity())
 check("only reads from the router", descriptionURL("HTTP/1.1 200 OK\r\nLocation: http://192.168.1.1:52881/a.xml\r\n", router: "192.168.1.1") != nil
     && descriptionURL("LOCATION: http://evil.example/a.xml\r\n", router: "192.168.1.1") == nil && descriptionURL("Location: file:///etc/hosts\r\n", router: "192.168.1.1") == nil && descriptionURL("Location: http://192.168.1.1@evil.example/\r\n", router: "192.168.1.1") == nil)
+func call(_ d: Double, _ u: Double, _ l: Double?, _ j: Double? = 3, _ x: Double = 0, _ ul: Double? = nil) -> CallCheck { callCheck(down: d, up: u, lag: l, jitter: j, loss: x, uploadLag: ul) }
+check("call check grades", call(33, 32, 20).grade == .good && call(33, 2, 20).grade == .fair && call(33, 0.5, 20).grade == .poor && call(33, 32, 400).grade == .poor && call(33, 32, 20, 3, 8).grade == .fair && call(33, 32, 20, 3, 25).grade == .poor)
+check("call check without replies isn't ready", call(33, 32, nil).grade == .poor)
+check("call check warns about uploads", call(33, 32, 20, 3, 0, 391).why.contains("Pause uploads") && !call(33, 32, 20, 3, 0, 40).why.contains("Pause"))
+var o1 = r; o1.date = h8.addingTimeInterval(-3600); o1.down = 40; var o2 = r; o2.date = h8.addingTimeInterval(-12 * 3600); o2.down = 60; var o3 = r; o3.date = h8.addingTimeInterval(-9 * 86400); o3.down = 100
+let cut = Outage(start: h8.addingTimeInterval(-7200), end: h8.addingTimeInterval(-7110), cause: Outage.internet)
+let wk = week(endingAt: h8, history: [o1, o2, o3], outages: [cut], cal: cal), wb = week(endingAt: h8.addingTimeInterval(-7 * 86400), history: [o1, o2, o3], outages: [cut], cal: cal)
+check("weekly numbers", wk.tests == 2 && wk.down == 50 && wk.outages == 1 && wk.downtime == 90 && wk.slowest == "Evening" && wb.tests == 1 && wb.outages == 0)
+check("weekly comparison", change(wk.down, wb.down) == "50% slower than the week before" && change(52, 50) == "About the same as the week before" && change(50, nil) == nil && weekText(wk, before: wb).contains("1 outage, 1 min 30 sec"))
+check("data limit", limitStage(used: 79, limit: 100) == 0 && limitStage(used: 80, limit: 100) == 80 && limitStage(used: 100, limit: 100) == 100 && limitStage(used: 5, limit: 0) == 0)
+let nt = parseNettop(",bytes_in,bytes_out,\nA, b.c.12,100,50,\nold.9,900,10,\n,bytes_in,bytes_out,\nA, b.c.12,1100,70,\nold.9,100,10,\nfresh.7,5000,5000,\n"), mv = moved(nt)
+check("app traffic", nt.count == 2 && mv.count == 1 && mv[0].name == "A, b.c" && mv[0].pid == 12 && mv[0].down == 1000 && mv[0].up == 20)
+check("app traffic, odd input", moved(parseNettop("junk\n1,2\n")).isEmpty && moved(parseNettop("")).isEmpty)
+let arp = parseARP("? (192.168.1.1) at 74:61:d1:0:a:1 on en0 ifscope [ethernet]\n? (192.168.1.9) at (incomplete) on en0 ifscope [ethernet]\n? (224.0.0.251) at 1:0:5e:0:0:fb on en0 ifscope permanent [ethernet]\n? (192.168.1.255) at ff:ff:ff:ff:ff:ff on en0 ifscope [ethernet]\n? (10.0.0.2) at 2:0:0:0:0:1 on en5 ifscope [ethernet]\n", interface: "en0")
+check("reads the device table", arp == [Found(ip: "192.168.1.1", mac: "74:61:d1:00:0a:01", name: nil)])
+let m1 = merge([], arp, network: "N", now: h8), joined = Found(ip: "192.168.1.5", mac: "62:00:00:00:00:05", name: "Phone")
+let m2 = merge(m1.all, arp + [joined], network: "N", now: at(9)), m3 = merge(m2.all, [Found(ip: "192.168.1.8", mac: "62:00:00:00:00:05", name: nil)], network: "N", now: at(10))
+check("first scan raises no alert", m1.all.count == 1 && m1.new.isEmpty)
+check("a newcomer is noticed once", m2.new.map(\.title) == ["Phone"] && m3.new.isEmpty && m3.all.count == 2 && m3.all.last?.ip == "192.168.1.8" && m3.all.last?.hidesAddress == true)
+check("a stranger beside a moved device is new", merge(m2.all, [Found(ip: "192.168.1.5", mac: nil, name: nil), Found(ip: "192.168.1.8", mac: "62:00:00:00:00:05", name: nil)], network: "N", now: at(10)).new.map(\.ip) == ["192.168.1.5"])
+check("networks are kept apart", merge(m2.all, [joined], network: "Other", now: h8).new.isEmpty)
+func f(_ ip: String, _ n: String?) -> Found { Found(ip: ip, mac: nil, name: n) }
+let b1 = merge([], [f("1", "iPhone"), f("2", "iPhone"), f("3", "Android 2"), f("4", nil)], network: "N", now: h8).all
+check("two devices can share a name", b1.count == 4 && merge(b1, [f("2", "iPhone"), f("1", "iPhone")], network: "N", now: h8).new.isEmpty)
+check("a known device can change address", merge(b1, [f("9", "Android 2")], network: "N", now: h8).new.isEmpty)
+check("a stranger on an old address is new", merge(b1, [f("3", "Galaxy")], network: "N", now: h8).new.map(\.ip) == ["3"])
+check("a third device with a shared name is new", merge(b1, [f("1", "iPhone"), f("2", "iPhone"), f("7", "iPhone")], network: "N", now: h8).new.map(\.ip) == ["7"])
+check("a renumbered or late name isn't new", merge(b1, [f("3", "Android 3"), f("4", "TV")], network: "N", now: h8).new.isEmpty)
+func dns(_ l: [UInt8]) -> [UInt8] { var q = nameQuestion("192.168.1.5"); q[2] = 0x84; q[7] = 1; return q + [0xC0, 12, 0, 12, 0, 1, 0, 0, 0, 9, 0, UInt8(l.count)] + l }
+check("reads a device name", nameAnswer(dns([9] + Array("My-iPhone".utf8) + [5] + Array("local".utf8) + [0])) == "My iPhone")
+check("bad name replies are harmless", nameAnswer([]) == nil && nameAnswer(dns([63, 1, 2])) == nil && nameAnswer(dns([0xC0, 57])) == nil && nameAnswer(nameQuestion("192.168.1.5")) == nil && (0..<200).allSatisfy { k in _ = nameAnswer(Array(dns([3, 97, 98, 99, 0]).prefix(k % 60))); return true })
 exit(fails == 0 ? 0 : 1)
